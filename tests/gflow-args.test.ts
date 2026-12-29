@@ -31,6 +31,8 @@ import {
 } from '../lib/gflow/cli-client';
 import {
   buildCanvasNodeTaskDescriptor,
+  buildCharacterTurnaroundPrompt,
+  ensureCleanCharacterPrompt,
   resolveCanvasNodeInputs,
 } from '../shared/lib/canvas/execution';
 import {
@@ -383,6 +385,7 @@ test('character node normalizes, patches, resolves upstream/downstream inputs, a
   const emptyCharDesc = buildCanvasNodeTaskDescriptor(inheritedGraph, 'char-empty');
   assert.ok('kind' in emptyCharDesc && emptyCharDesc.kind === 'character');
   assert.match(emptyCharDesc.prompt, /2\.5头身Q版国风军师/);
+  assert.match(emptyCharDesc.prompt, /纯白干净无杂物背景/);
 
   // Video -> character is rejected
   const badDesc = buildCanvasNodeTaskDescriptor(graph, 'char-unlinked');
@@ -615,4 +618,25 @@ test('character async tasks transition cleanly across completed, failed, and can
   assert.equal(cancelCharacterAsyncTask(cancelTask.taskId), true);
   await sleep(60);
   assert.equal(pollCharacterAsyncTask(cancelTask.taskId)?.status, 'canceled');
+});
+
+test('ensureCleanCharacterPrompt and buildCharacterTurnaroundPrompt enforce Chinese clean-bg prompts', () => {
+  const cleaned = ensureCleanCharacterPrompt('水墨风诸葛亮，手持白羽扇');
+  assert.match(cleaned, /纯白干净无杂物背景/);
+  assert.equal(
+    ensureCleanCharacterPrompt('纯白背景下的少年剑客'),
+    '纯白背景下的少年剑客'
+  );
+
+  const turnaround = buildCharacterTurnaroundPrompt({
+    characterName: '诸葛亮',
+    prompt: '水墨国风儒雅军师，束发纶巾',
+    bodyPrompt: '素白广袖长袍',
+    personality: '沉稳睿智',
+  });
+  assert.ok(turnaround.startsWith('画面中不要出现任何文字：'));
+  assert.match(turnaround, /@诸葛亮/);
+  assert.match(turnaround, /角色设定三视图/);
+  assert.match(turnaround, /素白广袖长袍/);
+  assert.match(turnaround, /纯白干净无杂物背景/);
 });

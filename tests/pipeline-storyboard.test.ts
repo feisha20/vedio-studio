@@ -7,6 +7,7 @@ import {
 } from '../shared/lib/canvas/pipeline';
 import {
   buildStoryboardCanvasSubgraph,
+  buildStoryboardSystemPrompt,
   parseStoryboardPlanJson,
 } from '../shared/lib/canvas/storyboard';
 import type { SerializedCanvasGraph } from '../shared/lib/canvas/types';
@@ -135,8 +136,16 @@ test('parseStoryboardPlanJson and buildStoryboardCanvasSubgraph handle fences, r
   assert.equal(plan.characters[0].existingEntityId, 'ent-zgl');
   assert.equal(plan.characters[1].existingEntityId, null);
   assert.equal(plan.shots[0].durationSec, 10); // clamped from 12 -> 10
-  assert.ok(plan.shots[0].imagePrompt.startsWith('NO TEXT IN THE IMAGE:'));
+  assert.ok(plan.shots[0].imagePrompt.startsWith('画面中不要出现任何文字：'));
   assert.ok(plan.shots[1].imagePrompt.startsWith('NO TEXT IN THE IMAGE:'));
+
+  const sysPrompt = buildStoryboardSystemPrompt({
+    idea: '三顾茅庐',
+    shotCount: 4,
+    aspectRatio: '16:9',
+  });
+  assert.match(sysPrompt, /简体中文/);
+  assert.match(sysPrompt, /纯白|干净背景/);
 
   const sub = buildStoryboardCanvasSubgraph(plan, {
     anchorX: 100,

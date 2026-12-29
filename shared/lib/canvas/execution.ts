@@ -350,6 +350,22 @@ export function resolveCanvasNodeInputs(
           description,
         });
       }
+      // If a character node has an uploaded/local portrait but no Flow entityId yet,
+      // also pass its portrait as an image reference so downstream 3-view/image nodes keep likeness.
+      if (
+        !sourceData.entityId &&
+        sourceData.avatar?.url &&
+        (targetNodeData?.nodeType === 'image' ||
+          targetNodeData?.nodeType === 'video')
+      ) {
+        imageInputs.push({
+          nodeId: sourceNode.id,
+          url: sourceData.avatar.url,
+          flowMediaId: null,
+          flowProjectId: sourceData.flowProjectId || null,
+          localPath: sourceData.avatar.localPath || null,
+        });
+      }
       if (targetNodeData?.nodeType === 'text' && (charName || description)) {
         const display = charName || sourceData.title.replace(/^@/, '').trim();
         textInputs.push({
@@ -970,6 +986,40 @@ export function buildCanvasMediaTaskDescriptor(
   };
 }
 
+const CLEAN_BG_RE =
+  /(纯白|纯色|干净背景|素色背景|白底|无背景|棚拍背景|solid white|white background|clean background|plain background|studio backdrop)/i;
+
+export function ensureCleanCharacterPrompt(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return '';
+  if (CLEAN_BG_RE.test(trimmed)) {
+    return trimmed;
+  }
+  return `${trimmed.replace(/[。；;，,]+$/, '')}；纯白干净无杂物背景，专业柔和棚拍均匀布光，人物居中，无任何风景或多余背景元素，画面中不要出现任何文字。`;
+}
+
+export function buildCharacterTurnaroundPrompt(
+  data: Pick<
+    CanvasCharacterNodeData,
+    'characterName' | 'prompt' | 'bodyPrompt' | 'personality'
+  >
+): string {
+  const cleanName = data.characterName.trim().replace(/^@+/, '');
+  const parts = [
+    '画面中不要出现任何文字：角色设定三视图（正面全身、侧面45度全身、背面全身并排横向展示），三视角人物脸型、五官、发型、体型比例与服装配饰严格一致。',
+    cleanName ? `角色：@${cleanName}。` : '',
+    data.prompt.trim() ? `外观特征：${data.prompt.trim().replace(/[。]+$/, '')}。` : '',
+    data.bodyPrompt.trim()
+      ? `全身服装与体型：${data.bodyPrompt.trim().replace(/[。]+$/, '')}。`
+      : '',
+    data.personality.trim()
+      ? `神态气质：${data.personality.trim().replace(/[。]+$/, '')}。`
+      : '',
+    '纯白干净无杂物背景，专业柔和棚拍均匀布光，无复杂阴影或风景元素，高清角色设定原画。',
+  ].filter(Boolean);
+  return parts.join('');
+}
+
 export function buildCanvasCharacterTaskDescriptor(
   nodeData: CanvasCharacterNodeData,
   inputs: ResolvedCanvasNodeInputs
@@ -1005,12 +1055,16 @@ export function buildCanvasCharacterTaskDescriptor(
       : null;
 
   const ownPrompt = nodeData.prompt.trim();
-  const prompt = ownPrompt
+  const basePrompt = ownPrompt
     ? ownPrompt
     : inputs.textInputs
         .map((item) => item.text.trim())
         .filter(Boolean)
         .join('\n');
+  const prompt =
+    nodeData.characterMode === 'create' && !avatarImage && basePrompt
+      ? ensureCleanCharacterPrompt(basePrompt)
+      : basePrompt;
 
   if (nodeData.characterMode === 'existing') {
     if (!nodeData.entityId && !characterName) {

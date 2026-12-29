@@ -61,6 +61,7 @@ import {
   type CanvasAgentAction,
   type CanvasAgentActionSummary,
 } from '@/shared/lib/canvas/agent-actions';
+import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
 import {
   computePipelineExecutionPlan,
   countDownstreamRunnableNodes,
@@ -1184,6 +1185,116 @@ function StudioWorkspaceInner({
     []
   );
 
+  const handleGenerateCharacterTurnaround = useCallback(
+    (charNodeId: string) => {
+      const charNode = rawNodesRef.current.find((n) => n.id === charNodeId);
+      if (!charNode || charNode.type !== 'character') return;
+      const charData = normalizeCanvasNodeData(charNode.type, charNode.data);
+      if (charData.nodeType !== 'character') return;
+
+      const displayName =
+        charData.characterName.trim() ||
+        charData.title.replace(/^@+/, '').trim() ||
+        '';
+      if (!displayName && !charData.prompt.trim()) {
+        toast.error('请先填写角色名称或外观描述，再生成三视图');
+        return;
+      }
+
+      const turnaroundPrompt = buildCharacterTurnaroundPrompt(charData);
+      const targetTitle = `@${displayName || '角色'} · 角色三视图`;
+
+      const outgoingTargets = new Set(
+        rawEdgesRef.current
+          .filter((e) => e.source === charNodeId)
+          .map((e) => e.target)
+      );
+      const existing = rawNodesRef.current.find((n) => {
+        if (n.type !== 'image' || !outgoingTargets.has(n.id)) return false;
+        const d = normalizeCanvasNodeData(n.type, n.data);
+        return (
+          d.title === targetTitle || d.title.trim().endsWith('角色三视图')
+        );
+      });
+
+      pushHistory();
+
+      if (existing) {
+        const nextNodes = rawNodesRef.current.map((n) => {
+          if (n.id !== existing.id) return n;
+          const prevData = normalizeCanvasNodeData(n.type, n.data);
+          return {
+            ...n,
+            data: {
+              ...prevData,
+              title: targetTitle,
+              prompt: turnaroundPrompt,
+              model: 'gflow-nano-banana-3',
+              aspectRatio: '16:9',
+              resolution: '2k',
+              inputMode: 'generate',
+              status: 'idle',
+              errorMessage: null,
+            },
+          };
+        });
+        rawNodesRef.current = nextNodes;
+        setRawNodes(nextNodes);
+        setSelectedNodeId(existing.id);
+        setInspectorOpen(true);
+        flashHighlights([existing.id]);
+        toast.info(`已更新「${targetTitle}」并重新生成（免积分）`);
+        void handleRunNode(existing.id);
+        return;
+      }
+
+      const x = charNode.position.x;
+      let y = charNode.position.y + 260;
+      while (
+        rawNodesRef.current.some(
+          (n) => Math.abs(n.position.x - x) < 280 && Math.abs(n.position.y - y) < 210
+        )
+      ) {
+        y += 240;
+      }
+
+      const newId = `turnaround-${Date.now().toString(36)}`;
+      const baseData = createDefaultCanvasNodeData('image', 'zh');
+      const newNode: SerializedCanvasNode = {
+        id: newId,
+        type: 'image',
+        position: { x, y },
+        data: {
+          ...baseData,
+          title: targetTitle,
+          prompt: turnaroundPrompt,
+          model: 'gflow-nano-banana-3',
+          aspectRatio: '16:9',
+          resolution: '2k',
+          inputMode: 'generate',
+          status: 'idle',
+        },
+      };
+      const newEdge: SerializedCanvasEdge = {
+        id: `edge-${charNodeId}-${newId}`,
+        source: charNodeId,
+        target: newId,
+      };
+      const nextNodes = [...rawNodesRef.current, newNode];
+      const nextEdges = [...rawEdgesRef.current, newEdge];
+      rawNodesRef.current = nextNodes;
+      rawEdgesRef.current = nextEdges;
+      setRawNodes(nextNodes);
+      setRawEdges(nextEdges);
+      setSelectedNodeId(newId);
+      setInspectorOpen(true);
+      flashHighlights([newId]);
+      toast.success(`已创建「${targetTitle}」并开始生成（免积分）`);
+      void handleRunNode(newId);
+    },
+    [flashHighlights, handleRunNode, pushHistory]
+  );
+
   // Backfill character node avatars automatically once project thumbnails arrive.
   useEffect(() => {
     if (characters.length === 0) return;
@@ -1365,6 +1476,7 @@ function StudioWorkspaceInner({
           isHighlighted: Boolean(highlightedNodeIds[n.id]),
           onRunNode: (id: string) => void handleRunNode(id),
           onCancelNode: (id: string) => void handleCancelNode(id),
+          onGenerateTurnaround: handleGenerateCharacterTurnaround,
           onPreviewMedia: setLightboxMedia,
         } satisfies StudioNodeRuntimeData,
       }))
@@ -1372,6 +1484,7 @@ function StudioWorkspaceInner({
   }, [
     executingNodeIds,
     handleCancelNode,
+    handleGenerateCharacterTurnaround,
     handleRunNode,
     highlightedNodeIds,
     rawNodes,
@@ -1820,6 +1933,7 @@ function StudioWorkspaceInner({
             downstreamCount={selectedDownstreamCount}
             isPipelineRunning={queueStatus === 'running'}
             onRunDownstream={(id) => handleStartPipeline('downstream', id)}
+            onGenerateCharacterTurnaround={handleGenerateCharacterTurnaround}
             onOpenStoryboardForNode={(id, initialText) => {
               const node = rawNodesRef.current.find((n) => n.id === id);
               const title = node

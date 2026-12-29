@@ -48,10 +48,14 @@ export interface StoryboardPlan {
 function ensureNoTextPrefix(prompt: string): string {
   const trimmed = prompt.trim();
   if (!trimmed) return '';
-  if (/^NO TEXT IN THE IMAGE:/i.test(trimmed)) {
+  if (
+    /^(NO TEXT IN THE IMAGE:|画面中不要出现任何文字[：:]|无文字[：:])/i.test(
+      trimmed
+    )
+  ) {
     return trimmed;
   }
-  return `NO TEXT IN THE IMAGE: ${trimmed}`;
+  return `画面中不要出现任何文字：${trimmed}`;
 }
 
 function stripLeadingAt(name: string): string {
@@ -88,19 +92,21 @@ export function buildStoryboardSystemPrompt({
       ? `当前项目已有角色：${existingNames.map((n) => `@${n}`).join('、')}。若剧情用到这些角色，必须原样复用完全一致的 name（不加 @），避免重复建角。`
       : '请使用简短好记的中文或英文角色名（不加 @）。'
   }
-5. 每个镜头的 imagePrompt 必须使用高质量英文描写，以 "NO TEXT IN THE IMAGE: " 开头，包含统一画风、构图景别、环境光影与具体角色 @角色名；videoPrompt 必须使用英文描写适合首帧图生视频（first_frame I2V）的自然运镜与角色动作，也以 "NO TEXT IN THE IMAGE: " 开头。
-6. voiceoverText 为生动自然、适合中文口播解说的旁白全文，长度约 ${Math.max(40, targetVoChars - 20)}–${targetVoChars + 20} 字，与 ${shotCount} 个镜头节奏呼应。
+5. 所有提示词字段（visualStyle、characters[].facePrompt、characters[].bodyPrompt、shots[].imagePrompt、shots[].videoPrompt、voiceoverText）必须全部使用自然流畅的【简体中文】编写，不要输出英文提示词。
+6. 角色定妆照 facePrompt 必须明确要求：纯白或纯色极简干净背景、人物居中定妆照、柔和均匀棚拍布光、无任何风景/建筑/树木/杂物/文字水印；把发型、五官、神态与主要服装写进 facePrompt，bodyPrompt 默认留空 ""（除非用户明确要求全身三视图）。
+7. 每个镜头的 imagePrompt 必须以 "画面中不要出现任何文字：" 开头，使用高质量中文描写统一画风、构图景别、环境光影与具体角色 @角色名；videoPrompt 也以 "画面中不要出现任何文字：" 开头，使用中文描写适合首帧图生视频的自然运镜与角色动作。
+8. voiceoverText 为生动自然、适合中文口播解说的旁白全文，长度约 ${Math.max(40, targetVoChars - 20)}–${targetVoChars + 20} 字，与 ${shotCount} 个镜头节奏呼应。
 
 JSON 结构严格如下：
 {
   "title": "短片标题（简短有力，中文）",
-  "visualStyle": "统一的视觉画风与光影规范（中文或英文一句话）",
+  "visualStyle": "统一的视觉画风与光影规范（简体中文一句话）",
   "logline": "一句话故事梗概（中文，不超过60字）",
   "voiceoverText": "完整中文旁白配音稿",
   "characters": [
     {
       "name": "角色名（不带@）",
-      "facePrompt": "Detailed portrait, hairstyle, face, upper outfit & visual style prompt for character creation",
+      "facePrompt": "简体中文角色定妆肖像描述，含统一画风、五官发型、服装特征，明确要求纯白干净无杂物背景、棚拍均匀布光、人物居中、画面中不要出现任何文字",
       "bodyPrompt": "",
       "personality": "简短性格标签（中文）"
     }
@@ -113,8 +119,8 @@ JSON 结构严格如下：
       "camera": "景别与运镜（如：中景缓慢推近）",
       "durationSec": 8,
       "characters": ["角色名"],
-      "imagePrompt": "NO TEXT IN THE IMAGE: ...",
-      "videoPrompt": "NO TEXT IN THE IMAGE: ..."
+      "imagePrompt": "画面中不要出现任何文字：简体中文关键帧画面描写，含统一画风、景别构图、光影与 @角色名",
+      "videoPrompt": "画面中不要出现任何文字：简体中文首帧图生视频运镜与角色动作描写"
     }
   ]
 }

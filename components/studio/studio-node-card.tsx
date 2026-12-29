@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   FileText,
   Image as ImageIcon,
+  LayoutGrid,
   LoaderCircle,
   Maximize2,
   Play,
@@ -31,6 +32,7 @@ export interface StudioNodeRuntimeData extends Record<string, unknown> {
   isHighlighted?: boolean;
   onRunNode: (nodeId: string) => void;
   onCancelNode: (nodeId: string) => void;
+  onGenerateTurnaround?: (nodeId: string) => void;
   onPreviewMedia: (media: {
     url: string;
     kind: 'image' | 'video';
@@ -238,37 +240,67 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                   {nodeData.prompt.trim() || nodeData.personality.trim()}
                 </p>
               ) : null}
+              {runtime.onGenerateTurnaround ? (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    runtime.onGenerateTurnaround?.(id);
+                  }}
+                  className="inline-flex h-6 w-full items-center justify-center gap-1 rounded-md border border-violet-200 bg-violet-50/80 px-2 text-[10px] font-medium text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+                >
+                  <LayoutGrid className="size-3" aria-hidden="true" />
+                  生成三视图（免积分）
+                </button>
+              ) : null}
             </div>
           ) : (
-            <div className="min-h-[68px] rounded-lg border border-violet-200/80 bg-violet-50/40 p-2">
-              <div className="flex items-start gap-2">
-                <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-violet-200 bg-white text-violet-600">
-                  <UserRound className="size-4" aria-hidden="true" />
-                </div>
-                <div className="min-w-0 flex-1 space-y-1">
-                  <div className="flex items-center gap-1">
-                    <span className="truncate rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
-                      @{nodeData.characterName || '未命名角色'}
-                    </span>
-                    <span
-                      className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-medium ${
-                        nodeData.entityId
-                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                          : 'bg-amber-50 text-amber-700 border border-amber-200'
-                      }`}
-                    >
-                      {nodeData.entityId ? '已入库' : '待入库'}
-                    </span>
+            <div className="space-y-1.5">
+              <div className="min-h-[68px] rounded-lg border border-violet-200/80 bg-violet-50/40 p-2">
+                <div className="flex items-start gap-2">
+                  <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-violet-200 bg-white text-violet-600">
+                    <UserRound className="size-4" aria-hidden="true" />
                   </div>
-                  <p className="line-clamp-2 text-[10px] leading-[1.35] text-slate-600">
-                    {nodeData.prompt.trim() ||
-                      nodeData.personality.trim() ||
-                      (nodeData.entityId
-                        ? `已绑定实体 · ID: ${nodeData.entityId.slice(0, 8)}`
-                        : '选中后在右侧选择已有角色或创建新角色…')}
-                  </p>
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-center gap-1">
+                      <span className="truncate rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
+                        @{nodeData.characterName || '未命名角色'}
+                      </span>
+                      <span
+                        className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-medium ${
+                          nodeData.entityId
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200'
+                        }`}
+                      >
+                        {nodeData.entityId ? '已入库' : '待入库'}
+                      </span>
+                    </div>
+                    <p className="line-clamp-2 text-[10px] leading-[1.35] text-slate-600">
+                      {nodeData.prompt.trim() ||
+                        nodeData.personality.trim() ||
+                        (nodeData.entityId
+                          ? `已绑定实体 · ID: ${nodeData.entityId.slice(0, 8)}`
+                          : '选中后在右侧选择已有角色或创建新角色…')}
+                    </p>
+                  </div>
                 </div>
               </div>
+              {runtime.onGenerateTurnaround ? (
+                <button
+                  type="button"
+                  disabled={isRunning}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    runtime.onGenerateTurnaround?.(id);
+                  }}
+                  className="inline-flex h-6 w-full items-center justify-center gap-1 rounded-md border border-violet-200 bg-violet-50/80 px-2 text-[10px] font-medium text-violet-700 transition hover:bg-violet-100 disabled:opacity-50"
+                >
+                  <LayoutGrid className="size-3" aria-hidden="true" />
+                  生成三视图（免积分）
+                </button>
+              ) : null}
             </div>
           )
         ) : nodeData.nodeType === 'image' ? (

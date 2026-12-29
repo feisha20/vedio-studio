@@ -337,7 +337,7 @@ export function buildCanvasAgentPrompt({
     "videoModel": "gflow-omni-1.2-flash",
     "voice": "zh-CN-YunjianNeural",
     "characters": [
-      { "name": "角色名(不带@)", "facePrompt": "英文肖像、发型、五官、上装与统一画风描写", "bodyPrompt": "", "personality": "性格" }
+      { "name": "角色名(不带@)", "facePrompt": "简体中文定妆肖像描写，含画风、五官发型与上装，纯白干净无杂物背景，棚拍均匀布光，人物居中", "bodyPrompt": "", "personality": "性格" }
     ],
     "shots": [
       {
@@ -347,8 +347,8 @@ export function buildCanvasAgentPrompt({
         "camera": "运镜说明",
         "durationSec": 6,
         "characters": ["角色名"],
-        "imagePrompt": "NO TEXT IN THE IMAGE: 高质量英文关键帧提示词，含统一画风与 @角色名",
-        "videoPrompt": "NO TEXT IN THE IMAGE: 高质量英文首帧图生视频运镜动作提示词"
+        "imagePrompt": "画面中不要出现任何文字：简体中文关键帧提示词，含统一画风、景别光影与 @角色名",
+        "videoPrompt": "画面中不要出现任何文字：简体中文首帧图生视频运镜动作提示词"
       }
     ]
   }
@@ -379,7 +379,9 @@ export function buildCanvasAgentPrompt({
 【重要规则】
 - 可选模型：图片 gflow-nano-banana-3；视频 gflow-omni-1.2-flash / gflow-veo-3.1-lite / gflow-video-assemble；音频 gflow-edge-tts；文本 gemini-4-hydrogen-medium。
 - 已有 Flow 角色（见 existingFlowCharacters）若剧情用到，请直接复用完全一致的 name（不加 @）。
-- 生图/生视频提示词尽量用高质量英文并包含 "NO TEXT IN THE IMAGE: "；标题、旁白、回复均使用中文。
+- 所有生成内容（标题、视觉风格、角色 facePrompt、图片/视频提示词、旁白、回复）必须全部使用【简体中文】，不要输出英文提示词。
+- 创建角色时，facePrompt 必须强调「纯白干净无杂物背景、棚拍均匀布光、人物居中、无风景与多余元素」，避免复杂背景影响人物一致性。
+- 生图/生视频提示词必须以 "画面中不要出现任何文字：" 开头。
 - 若用户只是询问建议、讨论想法而不要求修改画布，返回 "actions": []。
 - 绝对不要编造不存在的节点 ID。
 

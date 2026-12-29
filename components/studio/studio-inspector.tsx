@@ -9,6 +9,7 @@ import {
   FastForward,
   FileText,
   Image as ImageIcon,
+  LayoutGrid,
   LoaderCircle,
   Maximize2,
   Play,
@@ -103,6 +104,7 @@ interface StudioInspectorProps {
   downstreamCount?: number;
   isPipelineRunning?: boolean;
   onRunDownstream?: (nodeId: string) => void;
+  onGenerateCharacterTurnaround?: (nodeId: string) => void;
   onOpenStoryboardForNode?: (nodeId: string, initialText: string) => void;
   onOpenStoryboardDialog?: () => void;
   isExecuting: boolean;
@@ -160,6 +162,7 @@ export function StudioInspector({
   downstreamCount = 0,
   isPipelineRunning = false,
   onRunDownstream,
+  onGenerateCharacterTurnaround,
   onOpenStoryboardForNode,
   onOpenStoryboardDialog,
   isExecuting,
@@ -424,8 +427,8 @@ export function StudioInspector({
         selectedNodeData.nodeType === 'audio'
           ? `请润色以下配音旁白文案，让语气自然流畅、适合中文口播朗读，直接输出最终文案：\n\n${rawPrompt}`
           : selectedNodeData.nodeType === 'character'
-            ? `请将以下角色外观描述润色为适合 Google Flow 角色实体创建的细致肖像描述（含画风比例、脸型神态、发型头饰、服饰材质与光影，强调无文字水印），直接输出最终描述：\n\n${rawPrompt}`
-            : `请将以下${kindLabel}提示词润色为画面感强、运镜与光影具体的专业提示词（保留原意，强调画面中不要出现乱码文字），直接输出最终提示词正文：\n\n${rawPrompt}`;
+            ? `请将以下角色外观描述润色为适合 Google Flow 角色实体创建的【简体中文】细致定妆照描述（含画风比例、脸型神态、发型头饰、服饰材质与光影），必须明确要求「纯白干净无杂物背景、专业柔和棚拍均匀布光、人物居中、无任何风景或多余背景元素、画面中不要出现任何文字」，直接输出最终中文描述：\n\n${rawPrompt}`
+            : `请将以下${kindLabel}提示词润色为画面感强、运镜与光影具体的【简体中文】专业提示词（保留原意，必须以「画面中不要出现任何文字：」开头），直接输出最终中文提示词正文：\n\n${rawPrompt}`;
 
       const res = await fetch('/api/agy/run', {
         method: 'POST',
@@ -1983,6 +1986,21 @@ export function StudioInspector({
                 </kbd>
               </Button>
             )
+          ) : null}
+
+          {selectedNodeData.nodeType === 'character' &&
+          onGenerateCharacterTurnaround &&
+          !isRunning ? (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onGenerateCharacterTurnaround(selectedNodeId)}
+              className="h-7 w-full gap-1.5 border-violet-200 bg-violet-50/70 text-[11px] font-medium text-violet-700 hover:bg-violet-100"
+            >
+              <LayoutGrid className="size-3" aria-hidden="true" />
+              生成角色三视图（免积分）
+            </Button>
           ) : null}
 
           {onRunDownstream && downstreamCount > 0 && !isRunning ? (
