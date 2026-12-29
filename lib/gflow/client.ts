@@ -15,6 +15,18 @@ import {
   enqueueCliJob,
   getCliJob,
 } from '@/lib/gflow/cli-client';
+import {
+  FLOW_MCP_VOICES,
+  flowMcpCancelTask,
+  flowMcpCreateCharacter,
+  flowMcpCreateProject,
+  flowMcpGetStatus,
+  flowMcpListCharacters,
+  flowMcpListProjects,
+  flowMcpPollTask,
+  flowMcpStartJob,
+  resolveFlowMcpBaseUrl,
+} from '@/lib/gflow/flow-mcp-client';
 import { GflowMcpHttpClient, parseMcpError } from '@/lib/gflow/mcp-client';
 import {
   extractGflowErrorMessage,
@@ -155,6 +167,8 @@ export function providerSettingsToGflowConfig(
   return {
     transport:
       settings?.gflowTransport || DEFAULT_PROVIDER_SETTINGS.gflowTransport,
+    flowMcpUrl:
+      settings?.flowMcpUrl ?? DEFAULT_PROVIDER_SETTINGS.flowMcpUrl,
     mcpUrl:
       settings?.gflowMcpUrl?.trim() || DEFAULT_PROVIDER_SETTINGS.gflowMcpUrl,
     daemonToken:
@@ -217,7 +231,12 @@ export class GflowClient {
     });
   }
 
-  private async resolveTransport(): Promise<'mcp' | 'cli' | 'none'> {
+  private async resolveTransport(): Promise<'flow-mcp' | 'mcp' | 'cli' | 'none'> {
+    if (this.config.transport === 'flow-mcp') {
+      const base = await resolveFlowMcpBaseUrl(this.config.flowMcpUrl);
+      return base ? 'flow-mcp' : 'none';
+    }
+
     if (this.config.transport === 'cli') {
       const version = await cliGetVersion(this.config.cliPath);
       return version ? 'cli' : 'none';
@@ -238,6 +257,25 @@ export class GflowClient {
     includeCredits = false,
     options?: { force?: boolean }
   ): Promise<GflowStatusSnapshot> {
+    if (this.config.transport === 'flow-mcp') {
+      const fm = await flowMcpGetStatus(this.config, includeCredits);
+      return {
+        ok: fm.reachable && fm.auth.authenticated && fm.inProject,
+        configuredTransport: 'flow-mcp',
+        activeTransport: fm.reachable ? 'flow-mcp' : 'none',
+        mcpUrl: fm.baseUrl || this.config.flowMcpUrl || 'http://127.0.0.1:8788',
+        mcpReachable: fm.reachable,
+        flowMcpReachable: fm.reachable,
+        flowMcpUrl: fm.baseUrl,
+        flowMcpInProject: fm.inProject,
+        flowMcpProjectUrl: fm.projectUrl,
+        cliAvailable: false,
+        cliVersion: null,
+        auth: fm.auth,
+        error: fm.error,
+      };
+    }
+
     const profileKey =
       (this.config.profile || 'default').trim().toLowerCase() || 'default';
     const baseKey = `${this.config.transport}|${this.config.mcpUrl}|${profileKey}`;
@@ -418,6 +456,9 @@ export class GflowClient {
 
   async listProjects(): Promise<GflowProjectSummary[]> {
     const transport = await this.resolveTransport();
+    if (transport === 'flow-mcp') {
+      return flowMcpListProjects(this.config);
+    }
     if (transport === 'mcp') {
       const res = await this.mcp.callTool<Record<string, unknown>>(
         'gflow_list_projects',
@@ -456,6 +497,9 @@ export class GflowClient {
   }
 
   async createProject(title: string): Promise<GflowProjectSummary> {
+    if (this.config.transport === 'flow-mcp') {
+      return flowMcpCreateProject(this.config, title);
+    }
     return withGflowProfileLock(this.config.profile, () =>
       cliCreateProject(this.config, title)
     );
@@ -465,6 +509,22 @@ export class GflowClient {
     projectId: string,
     options?: { useCache?: boolean; syncThumbnails?: boolean }
   ): Promise<GflowCharacter[]> {
+    if (this.config.transport === 'flow-mcp') {
+      const cache = getCharacterCache();
+      if (options?.useCache && !options?.syncThumbnails) {
+        const cached = cache.get(projectId);
+        if (cached && Date.now() < cached.expiresAt) {
+          return cached.characters;
+        }
+      }
+      const list = await flowMcpListCharacters(this.config, projectId);
+      cache.set(projectId, {
+        characters: list,
+        expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
+      });
+      return list;
+    }
+
     const cache = getCharacterCache();
     if (options?.useCache && !options?.syncThumbnails) {
       const cached = cache.get(projectId);
@@ -559,6 +619,12 @@ export class GflowClient {
     voice?: string | null;
     personality?: string | null;
   }): Promise<GflowCharacter> {
+    if (this.config.transport === 'flow-mcp') {
+      const created = await flowMcpCreateCharacter(this.config, params);
+      invalidateGflowCharacterCache(params.projectId);
+      return created;
+    }
+
     return withGflowProfileLock(this.config.profile, async () => {
       const transport = await this.resolveTransport();
       let created: GflowCharacter;
@@ -655,6 +721,9 @@ export class GflowClient {
 
   async listVoices(): Promise<GflowVoicePreset[]> {
     const transport = await this.resolveTransport();
+    if (transport === 'flow-mcp') {
+      return FLOW_MCP_VOICES;
+    }
     if (transport === 'mcp') {
       const res = await this.mcp.callTool<Record<string, unknown>>(
         'gflow_character_voices',
@@ -698,6 +767,10 @@ export class GflowClient {
         transport: 'cli',
         status: 'pending',
       };
+    }
+
+    if (transport === 'flow-mcp') {
+      return flowMcpStartJob(payload, this.config);
     }
 
     if (transport === 'mcp') {
@@ -896,8 +969,11 @@ export class GflowClient {
 
   async pollTask(
     taskId: string,
-    transport: 'mcp' | 'cli'
+    transport: 'flow-mcp' | 'mcp' | 'cli'
   ): Promise<GflowTaskPollResult> {
+    if (transport === 'flow-mcp' || taskId.startsWith('flowmcp:')) {
+      return flowMcpPollTask(taskId, this.config);
+    }
     if (transport === 'cli' || taskId.startsWith('cli-')) {
       const job = getCliJob(taskId);
       if (!job) {
@@ -980,7 +1056,14 @@ export class GflowClient {
     };
   }
 
-  async cancelTask(taskId: string, transport: 'mcp' | 'cli'): Promise<void> {
+  async cancelTask(
+    taskId: string,
+    transport: 'flow-mcp' | 'mcp' | 'cli'
+  ): Promise<void> {
+    if (transport === 'flow-mcp' || taskId.startsWith('flowmcp:')) {
+      await flowMcpCancelTask(taskId, this.config);
+      return;
+    }
     if (transport === 'cli' || taskId.startsWith('cli-')) {
       cancelCliJob(taskId);
       return;

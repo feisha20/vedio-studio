@@ -525,7 +525,7 @@ function StudioWorkspaceInner({
       }
 
       try {
-        const res = await fetch(
+        let res = await fetch(
           `/api/canvas/${initialCanvas.id}/nodes/${nodeId}/execute`,
           {
             method: 'POST',
@@ -536,7 +536,24 @@ function StudioWorkspaceInner({
             }),
           }
         );
-        const json = await res.json();
+        let json = await res.json();
+        if (json.message === 'revision_conflict') {
+          const synced = await persistGraph();
+          if (synced) {
+            res = await fetch(
+              `/api/canvas/${initialCanvas.id}/nodes/${nodeId}/execute`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  revision: revisionRef.current,
+                  triggerType: 'manual',
+                }),
+              }
+            );
+            json = await res.json();
+          }
+        }
         if (!res.ok || json.code !== 0) {
           throw new Error(json.message || '执行失败');
         }
@@ -658,7 +675,7 @@ function StudioWorkspaceInner({
       });
 
       try {
-        const res = await fetch(
+        let res = await fetch(
           `/api/canvas/${initialCanvas.id}/nodes/${nodeId}/execute`,
           {
             method: 'POST',
@@ -669,7 +686,24 @@ function StudioWorkspaceInner({
             }),
           }
         );
-        const json = await res.json();
+        let json = await res.json();
+        if (json.message === 'revision_conflict') {
+          const synced = await persistGraph();
+          if (synced) {
+            res = await fetch(
+              `/api/canvas/${initialCanvas.id}/nodes/${nodeId}/execute`,
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  revision: revisionRef.current,
+                  triggerType: 'manual',
+                }),
+              }
+            );
+            json = await res.json();
+          }
+        }
         if (!res.ok || json.code !== 0) {
           throw new Error(json.message || '执行失败');
         }
@@ -753,7 +787,7 @@ function StudioWorkspaceInner({
         queueActiveRunRef.current = null;
       }
     },
-    [applyNodePatchLocal, initialCanvas.id]
+    [applyNodePatchLocal, initialCanvas.id, persistGraph]
   );
 
   const runQueueFromIndex = useCallback(

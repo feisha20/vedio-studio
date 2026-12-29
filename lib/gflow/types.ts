@@ -2,6 +2,7 @@ import type { GflowBrowserVisibility, GflowTransportMode } from '@/lib/types';
 
 export interface GflowConfig {
   transport: GflowTransportMode;
+  flowMcpUrl?: string;
   mcpUrl: string;
   daemonToken: string;
   cliPath: string;
@@ -49,9 +50,13 @@ export interface GflowVoicePreset {
 export interface GflowStatusSnapshot {
   ok: boolean;
   configuredTransport: GflowTransportMode;
-  activeTransport: 'mcp' | 'cli' | 'none';
+  activeTransport: 'flow-mcp' | 'mcp' | 'cli' | 'none';
   mcpUrl: string;
   mcpReachable: boolean;
+  flowMcpReachable?: boolean;
+  flowMcpUrl?: string | null;
+  flowMcpInProject?: boolean;
+  flowMcpProjectUrl?: string | null;
   cliAvailable: boolean;
   cliVersion: string | null;
   auth: GflowAuthStatus;
@@ -69,7 +74,7 @@ export interface GflowMediaOutput {
 
 export interface GflowTaskPollResult {
   taskId: string;
-  transport: 'mcp' | 'cli';
+  transport: 'flow-mcp' | 'mcp' | 'cli';
   status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
   output?: GflowMediaOutput;
   error?: string | null;
@@ -148,7 +153,7 @@ export type GflowJobPayload =
 
 export interface GflowStartResult {
   taskId: string;
-  transport: 'mcp' | 'cli';
+  transport: 'flow-mcp' | 'mcp' | 'cli';
   status: 'pending' | 'running' | 'completed' | 'failed';
   output?: GflowMediaOutput;
   error?: string | null;

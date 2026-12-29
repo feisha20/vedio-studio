@@ -120,9 +120,11 @@ function GflowSettingsFields({
         const snap = json.data.status as GflowStatusSnapshot;
         setTestResult(snap);
         if (snap.ok) {
-          toast.success(
-            `连接成功 (${snap.activeTransport.toUpperCase()})：${snap.auth.email || ''}`
-          );
+          const label =
+            snap.activeTransport === 'flow-mcp'
+              ? 'Flow MCP (常驻 Chrome)'
+              : snap.activeTransport.toUpperCase();
+          toast.success(`连接成功 (${label})：${snap.auth.email || ''}`);
         } else {
           toast.error(snap.error || snap.auth.error || '未能验证 Google Flow 登录态');
         }
@@ -161,116 +163,161 @@ function GflowSettingsFields({
             </SelectTrigger>
             <SelectContent className="border-slate-200 bg-white text-slate-900">
               <SelectItem value="auto" className="text-xs">
-                自动 (MCP 优先)
+                自动 (gflow MCP 优先)
+              </SelectItem>
+              <SelectItem value="flow-mcp" className="text-xs">
+                Flow MCP（常驻 Chrome · 无闪屏）
               </SelectItem>
               <SelectItem value="mcp" className="text-xs">
-                仅 MCP (HTTP)
+                仅 gflow MCP (HTTP)
               </SelectItem>
               <SelectItem value="cli" className="text-xs">
-                仅 CLI 子进程
+                仅 gflow CLI 子进程
               </SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        <div className="grid gap-1">
-          <Label htmlFor="set-browser" className="text-[11px] font-medium text-slate-600">
-            浏览器模式
-          </Label>
-          <Select
-            value={settings.gflowBrowserVisibility}
-            onValueChange={(value) =>
-              onChange(
-                'gflowBrowserVisibility',
-                value as ProviderSettings['gflowBrowserVisibility']
-              )
-            }
-          >
-            <SelectTrigger
-              id="set-browser"
-              size="sm"
-              className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+        {settings.gflowTransport === 'flow-mcp' ? (
+          <div className="grid gap-1">
+            <Label htmlFor="gflowMaxCredits" className="text-[11px] font-medium text-slate-600">
+              单次视频积分上限（0 = 仅询价）
+            </Label>
+            <Input
+              id="gflowMaxCredits"
+              type="number"
+              min={0}
+              max={500}
+              value={settings.gflowMaxCredits}
+              onChange={(e) =>
+                onChange('gflowMaxCredits', Math.max(0, Number(e.target.value || 0)))
+              }
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+            />
+          </div>
+        ) : (
+          <div className="grid gap-1">
+            <Label htmlFor="set-browser" className="text-[11px] font-medium text-slate-600">
+              浏览器模式
+            </Label>
+            <Select
+              value={settings.gflowBrowserVisibility}
+              onValueChange={(value) =>
+                onChange(
+                  'gflowBrowserVisibility',
+                  value as ProviderSettings['gflowBrowserVisibility']
+                )
+              }
             >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="border-slate-200 bg-white text-slate-900">
-              <SelectItem value="auto" className="text-xs">自动（推荐）</SelectItem>
-              <SelectItem value="headless" className="text-xs">无头模式（后台静默）</SelectItem>
-              <SelectItem value="headed" className="text-xs">可见窗口模式</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+              <SelectTrigger
+                id="set-browser"
+                size="sm"
+                className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="border-slate-200 bg-white text-slate-900">
+                <SelectItem value="auto" className="text-xs">自动（推荐）</SelectItem>
+                <SelectItem value="headless" className="text-xs">无头模式（后台静默）</SelectItem>
+                <SelectItem value="headed" className="text-xs">可见窗口模式</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
 
-        <div className="grid gap-1 sm:col-span-2">
-          <Label htmlFor="gflowMcpUrl" className="text-[11px] font-medium text-slate-600">
-            gflow MCP 服务地址
-          </Label>
-          <Input
-            id="gflowMcpUrl"
-            value={settings.gflowMcpUrl}
-            onChange={(e) => onChange('gflowMcpUrl', e.target.value)}
-            placeholder="http://127.0.0.1:8000/mcp"
-            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
-          />
-          <FieldError message={fieldErrors.gflowMcpUrl} />
-        </div>
+        {settings.gflowTransport === 'flow-mcp' ? (
+          <>
+            <div className="grid gap-1 sm:col-span-2">
+              <Label htmlFor="flowMcpUrl" className="text-[11px] font-medium text-slate-600">
+                Flow MCP 本地服务地址（留空自动探测 8788 / 8787）
+              </Label>
+              <Input
+                id="flowMcpUrl"
+                value={settings.flowMcpUrl}
+                onChange={(e) => onChange('flowMcpUrl', e.target.value)}
+                placeholder="留空自动探测（如 http://127.0.0.1:8788）"
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <FieldError message={fieldErrors.flowMcpUrl} />
+            </div>
+            <div className="rounded-lg border border-indigo-200/70 bg-indigo-50/70 px-2.5 py-2 text-[11px] leading-4 text-indigo-900 sm:col-span-2">
+              复用常驻打开的 Flow 专用 Chrome 窗口（CDP 9333），全程不会反复弹出新窗口。使用前请保持该窗口打开一个项目（或在顶部栏「绑定项目 → 新建」自动创建）。配音与成片拼接仍走本地零积分 Edge TTS / FFmpeg。
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="grid gap-1 sm:col-span-2">
+              <Label htmlFor="gflowMcpUrl" className="text-[11px] font-medium text-slate-600">
+                gflow MCP 服务地址
+              </Label>
+              <Input
+                id="gflowMcpUrl"
+                value={settings.gflowMcpUrl}
+                onChange={(e) => onChange('gflowMcpUrl', e.target.value)}
+                placeholder="http://127.0.0.1:8000/mcp"
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+              <FieldError message={fieldErrors.gflowMcpUrl} />
+            </div>
 
-        <div className="grid gap-1">
-          <Label htmlFor="gflowMaxCredits" className="text-[11px] font-medium text-slate-600">
-            单次视频积分上限（0 = 仅询价）
-          </Label>
-          <Input
-            id="gflowMaxCredits"
-            type="number"
-            min={0}
-            max={500}
-            value={settings.gflowMaxCredits}
-            onChange={(e) =>
-              onChange('gflowMaxCredits', Math.max(0, Number(e.target.value || 0)))
-            }
-            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
-          />
-        </div>
+            <div className="grid gap-1">
+              <Label htmlFor="gflowMaxCredits" className="text-[11px] font-medium text-slate-600">
+                单次视频积分上限（0 = 仅询价）
+              </Label>
+              <Input
+                id="gflowMaxCredits"
+                type="number"
+                min={0}
+                max={500}
+                value={settings.gflowMaxCredits}
+                onChange={(e) =>
+                  onChange('gflowMaxCredits', Math.max(0, Number(e.target.value || 0)))
+                }
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
 
-        <div className="grid gap-1">
-          <Label htmlFor="gflowProfile" className="text-[11px] font-medium text-slate-600">
-            账号配置名（留空用默认）
-          </Label>
-          <Input
-            id="gflowProfile"
-            value={settings.gflowProfile}
-            onChange={(e) => onChange('gflowProfile', e.target.value)}
-            placeholder="miska-feisha20"
-            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
-          />
-        </div>
+            <div className="grid gap-1">
+              <Label htmlFor="gflowProfile" className="text-[11px] font-medium text-slate-600">
+                账号配置名（留空用默认）
+              </Label>
+              <Input
+                id="gflowProfile"
+                value={settings.gflowProfile}
+                onChange={(e) => onChange('gflowProfile', e.target.value)}
+                placeholder="miska-feisha20"
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
 
-        <div className="grid gap-1">
-          <Label htmlFor="gflowDaemonToken" className="text-[11px] font-medium text-slate-600">
-            守护进程令牌（可选）
-          </Label>
-          <Input
-            id="gflowDaemonToken"
-            type="password"
-            value={settings.gflowDaemonToken}
-            onChange={(e) => onChange('gflowDaemonToken', e.target.value)}
-            placeholder="留空不校验"
-            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
-          />
-        </div>
+            <div className="grid gap-1">
+              <Label htmlFor="gflowDaemonToken" className="text-[11px] font-medium text-slate-600">
+                守护进程令牌（可选）
+              </Label>
+              <Input
+                id="gflowDaemonToken"
+                type="password"
+                value={settings.gflowDaemonToken}
+                onChange={(e) => onChange('gflowDaemonToken', e.target.value)}
+                placeholder="留空不校验"
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
 
-        <div className="grid gap-1">
-          <Label htmlFor="gflowCliPath" className="text-[11px] font-medium text-slate-600">
-            gflow 可执行路径（留空自动查找）
-          </Label>
-          <Input
-            id="gflowCliPath"
-            value={settings.gflowCliPath}
-            onChange={(e) => onChange('gflowCliPath', e.target.value)}
-            placeholder="/Users/linjt/.local/bin/gflow"
-            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
-          />
-        </div>
+            <div className="grid gap-1">
+              <Label htmlFor="gflowCliPath" className="text-[11px] font-medium text-slate-600">
+                gflow 可执行路径（留空自动查找）
+              </Label>
+              <Input
+                id="gflowCliPath"
+                value={settings.gflowCliPath}
+                onChange={(e) => onChange('gflowCliPath', e.target.value)}
+                placeholder="/Users/linjt/.local/bin/gflow"
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
+          </>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-2">
@@ -284,11 +331,20 @@ function GflowSettingsFields({
                 aria-hidden="true"
               />
               <span>
-                通道: <strong>{testResult.activeTransport.toUpperCase()}</strong>
+                通道:{' '}
+                <strong>
+                  {testResult.activeTransport === 'flow-mcp'
+                    ? 'Flow MCP (常驻 Chrome)'
+                    : testResult.activeTransport.toUpperCase()}
+                </strong>
                 {testResult.cliVersion ? ` · ${testResult.cliVersion}` : ''}
                 {testResult.auth.email ? ` · ${testResult.auth.email}` : ''}
                 {testResult.auth.credits != null
                   ? ` · 积分: ${testResult.auth.credits}`
+                  : ''}
+                {testResult.activeTransport === 'flow-mcp' &&
+                testResult.flowMcpInProject === false
+                  ? ' · 未打开项目'
                   : ''}
               </span>
             </div>

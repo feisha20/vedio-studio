@@ -517,18 +517,24 @@ export function StudioTopbar({
   };
 
   const dotColor =
-    status?.activeTransport === 'mcp' && status?.auth.authenticated
-      ? 'bg-emerald-500'
-      : status?.activeTransport === 'cli' && status?.auth.authenticated
-        ? 'bg-sky-500'
-        : 'bg-amber-500';
+    status?.activeTransport === 'flow-mcp'
+      ? status.ok
+        ? 'bg-emerald-500'
+        : 'bg-amber-500'
+      : status?.activeTransport === 'mcp' && status?.auth.authenticated
+        ? 'bg-emerald-500'
+        : status?.activeTransport === 'cli' && status?.auth.authenticated
+          ? 'bg-sky-500'
+          : 'bg-amber-500';
 
   const transportText =
-    status?.activeTransport === 'mcp'
-      ? 'Flow MCP'
-      : status?.activeTransport === 'cli'
-        ? 'Flow CLI'
-        : '离线';
+    status?.activeTransport === 'flow-mcp'
+      ? 'Flow MCP (常驻)'
+      : status?.activeTransport === 'mcp'
+        ? 'gflow MCP'
+        : status?.activeTransport === 'cli'
+          ? 'Flow CLI'
+          : '离线';
 
   const saveLabel =
     saveState === 'saving'
@@ -869,7 +875,11 @@ export function StudioTopbar({
               绑定 Google Flow 项目
             </DialogTitle>
             <DialogDescription className="text-[11px] leading-4 text-slate-500">
-              同一画布内的图片、视频与 @角色 共享该 Flow 项目上下文。
+              {status?.activeTransport === 'flow-mcp'
+                ? status.flowMcpInProject
+                  ? '常驻 Chrome 已打开项目；点击「新建」可在 Flow Chrome 中创建并切换新项目。'
+                  : '常驻 Chrome 尚未打开项目，请在下方新建或直接在 Flow Chrome 窗口打开一个项目。'
+                : '同一画布内的图片、视频与 @角色 共享该 Flow 项目上下文。'}
             </DialogDescription>
           </DialogHeader>
 

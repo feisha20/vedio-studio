@@ -455,8 +455,14 @@ async function finalizeGflowOutput({
   statusMessage?: string | null;
 }) {
   const completedAt = nowIso();
+  const srcExt = output.files[0]
+    ? path.extname(output.files[0]).toLowerCase().replace(/^\./, '')
+    : '';
+  const imageExt = ['png', 'jpg', 'jpeg', 'webp'].includes(srcExt)
+    ? srcExt
+    : 'png';
   const ext =
-    run.nodeType === 'image' ? 'png' : run.nodeType === 'audio' ? 'mp3' : 'mp4';
+    run.nodeType === 'image' ? imageExt : run.nodeType === 'audio' ? 'mp3' : 'mp4';
 
   const mediaList: CanvasNodeMedia[] = [];
   for (let i = 0; i < output.files.length; i++) {
@@ -783,7 +789,7 @@ export async function executeLocalCanvasNode({
     const projectId =
       canvas.flowProjectId?.trim() ||
       settings.gflowDefaultProjectId?.trim() ||
-      null;
+      (settings.gflowTransport === 'flow-mcp' ? 'flow-mcp-active' : null);
     if (!projectId) {
       const message =
         '请先在顶部栏为当前画布绑定 Google Flow 项目，再执行角色节点。';
@@ -1293,10 +1299,11 @@ export async function queryLocalCanvasNodeRun({
       typeof run.responsePayload.nodePatch === 'object'
         ? (run.responsePayload.nodePatch as CanvasNodePatch)
         : null;
+    const latestCanvas = await findLocalCanvasDocumentById(canvasId);
     return {
       run,
       nodePatch: persistedPatch,
-      revision: null,
+      revision: latestCanvas?.revision ?? null,
     };
   }
 
@@ -1444,7 +1451,12 @@ export async function queryLocalCanvasNodeRun({
           typeof fresh.responsePayload.nodePatch === 'object'
             ? (fresh.responsePayload.nodePatch as CanvasNodePatch)
             : null;
-        return { run: fresh, nodePatch: persistedPatch, revision: null };
+        const latestCanvas = await findLocalCanvasDocumentById(canvasId);
+        return {
+          run: fresh,
+          nodePatch: persistedPatch,
+          revision: latestCanvas?.revision ?? null,
+        };
       }
       const finishedAt = nowIso();
       const message = polled.error || '角色创建失败';
@@ -1481,7 +1493,12 @@ export async function queryLocalCanvasNodeRun({
         typeof fresh.responsePayload.nodePatch === 'object'
           ? (fresh.responsePayload.nodePatch as CanvasNodePatch)
           : null;
-      return { run: fresh, nodePatch: persistedPatch, revision: null };
+      const latestCanvas = await findLocalCanvasDocumentById(canvasId);
+      return {
+        run: fresh,
+        nodePatch: persistedPatch,
+        revision: latestCanvas?.revision ?? null,
+      };
     }
 
     const completedAt = nowIso();
@@ -1658,8 +1675,12 @@ export async function queryLocalCanvasNodeRun({
   if (run.provider === 'gflow') {
     const client = new GflowClient(settings);
     const transport =
-      (run.responsePayload?.gflowTransport as 'mcp' | 'cli' | undefined) ||
-      (run.aiTaskId.startsWith('cli-') ? 'cli' : 'mcp');
+      (run.responsePayload?.gflowTransport as 'flow-mcp' | 'mcp' | 'cli' | undefined) ||
+      (run.aiTaskId.startsWith('flowmcp:')
+        ? 'flow-mcp'
+        : run.aiTaskId.startsWith('cli-')
+          ? 'cli'
+          : 'mcp');
     const polled = await client.pollTask(run.aiTaskId, transport);
 
     if (polled.status === 'pending' || polled.status === 'running') {
@@ -2035,7 +2056,12 @@ export async function cancelLocalCanvasNodeRun({
     run.status === 'failed' ||
     run.status === 'canceled'
   ) {
-    return { run, nodePatch: null, revision: null };
+    const latestCanvas = await findLocalCanvasDocumentById(canvasId);
+    return {
+      run,
+      nodePatch: null,
+      revision: latestCanvas?.revision ?? null,
+    };
   }
 
   if (run.provider === 'agy' && run.aiTaskId) {
@@ -2047,8 +2073,12 @@ export async function cancelLocalCanvasNodeRun({
   } else if (run.provider === 'gflow' && run.aiTaskId) {
     const client = new GflowClient(settings);
     const transport =
-      (run.responsePayload?.gflowTransport as 'mcp' | 'cli' | undefined) ||
-      (run.aiTaskId.startsWith('cli-') ? 'cli' : 'mcp');
+      (run.responsePayload?.gflowTransport as 'flow-mcp' | 'mcp' | 'cli' | undefined) ||
+      (run.aiTaskId.startsWith('flowmcp:')
+        ? 'flow-mcp'
+        : run.aiTaskId.startsWith('cli-')
+          ? 'cli'
+          : 'mcp');
     await client.cancelTask(run.aiTaskId, transport).catch(() => undefined);
   }
 

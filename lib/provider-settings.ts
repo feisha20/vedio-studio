@@ -4,6 +4,7 @@ import type { ProviderSettings } from '@/lib/types';
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   gflowTransport: 'auto',
+  flowMcpUrl: '',
   gflowMcpUrl: 'http://127.0.0.1:8000/mcp',
   gflowDaemonToken: '',
   gflowCliPath: '',
@@ -34,7 +35,8 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 };
 
 const baseSchema = z.object({
-  gflowTransport: z.enum(['auto', 'mcp', 'cli']),
+  gflowTransport: z.enum(['auto', 'flow-mcp', 'mcp', 'cli']),
+  flowMcpUrl: z.string(),
   gflowMcpUrl: z.string(),
   gflowDaemonToken: z.string(),
   gflowCliPath: z.string(),
@@ -65,6 +67,17 @@ const baseSchema = z.object({
 });
 
 export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
+  if (
+    value.flowMcpUrl.trim() &&
+    !z.url().safeParse(value.flowMcpUrl.trim()).success
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['flowMcpUrl'],
+      message: 'Flow MCP 服务地址格式不正确，请填写完整网址。',
+    });
+  }
+
   if (
     value.gflowMcpUrl.trim() &&
     !z.url().safeParse(value.gflowMcpUrl.trim()).success
@@ -189,7 +202,9 @@ export function normalizeProviderSettings(
       : DEFAULT_PROVIDER_SETTINGS.gflowMaxCredits;
 
   const gflowTransport =
-    input.gflowTransport === 'mcp' || input.gflowTransport === 'cli'
+    input.gflowTransport === 'flow-mcp' ||
+    input.gflowTransport === 'mcp' ||
+    input.gflowTransport === 'cli'
       ? input.gflowTransport
       : 'auto';
 
@@ -224,6 +239,8 @@ export function normalizeProviderSettings(
     ...DEFAULT_PROVIDER_SETTINGS,
     ...input,
     gflowTransport,
+    flowMcpUrl:
+      typeof input.flowMcpUrl === 'string' ? input.flowMcpUrl.trim() : '',
     gflowMcpUrl:
       typeof input.gflowMcpUrl === 'string' && input.gflowMcpUrl.trim()
         ? input.gflowMcpUrl.trim()

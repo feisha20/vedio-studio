@@ -9,7 +9,7 @@ export type StorageProviderKind =
   | 'disabled'
   | 's3-compatible'
   | 'cyberbara';
-export type GflowTransportMode = 'auto' | 'mcp' | 'cli';
+export type GflowTransportMode = 'auto' | 'flow-mcp' | 'mcp' | 'cli';
 export type GflowBrowserVisibility = 'auto' | 'headless' | 'headed';
 
 export interface WorkflowNodeData extends Record<string, unknown> {
@@ -31,6 +31,7 @@ export interface WorkflowNodeData extends Record<string, unknown> {
 export interface ProviderSettings {
   // Google Flow (gflow CLI & MCP) settings
   gflowTransport: GflowTransportMode;
+  flowMcpUrl: string;
   gflowMcpUrl: string;
   gflowDaemonToken: string;
   gflowCliPath: string;

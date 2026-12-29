@@ -314,11 +314,15 @@ export function CanvasListPage({
   };
 
   const statusDot =
-    status?.activeTransport === 'mcp' && status?.auth.authenticated
-      ? 'bg-emerald-500'
-      : status?.activeTransport === 'cli' && status?.auth.authenticated
-        ? 'bg-sky-500'
-        : 'bg-amber-500';
+    status?.activeTransport === 'flow-mcp'
+      ? status.ok
+        ? 'bg-emerald-500'
+        : 'bg-amber-500'
+      : status?.activeTransport === 'mcp' && status?.auth.authenticated
+        ? 'bg-emerald-500'
+        : status?.activeTransport === 'cli' && status?.auth.authenticated
+          ? 'bg-sky-500'
+          : 'bg-amber-500';
 
   return (
     <div className="min-h-screen bg-[#f8fafc] text-slate-900">
@@ -351,11 +355,13 @@ export function CanvasListPage({
             {status ? (
               <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 sm:inline-flex">
                 <span className={`size-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
-                {status.activeTransport === 'mcp'
-                  ? 'gflow MCP'
-                  : status.activeTransport === 'cli'
-                    ? 'gflow CLI'
-                    : '未连接'}
+                {status.activeTransport === 'flow-mcp'
+                  ? 'Flow MCP (常驻)'
+                  : status.activeTransport === 'mcp'
+                    ? 'gflow MCP'
+                    : status.activeTransport === 'cli'
+                      ? 'gflow CLI'
+                      : '未连接'}
                 {status.auth.email ? (
                   <span className="text-slate-400">· {status.auth.email}</span>
                 ) : null}
