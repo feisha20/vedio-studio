@@ -131,6 +131,7 @@ export async function POST(request: Request) {
           prompt,
           model,
           timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
+          signal: request.signal,
         });
 
         if (heartbeat) {

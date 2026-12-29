@@ -162,6 +162,10 @@ export async function POST(request: Request) {
           prompt,
           timeoutSec: Math.max(180, settings.agyTimeoutSec || 180),
           addDirs: [workDir, path.dirname(videoAbsPath)],
+          imageLocalPaths: extracted.contactSheetPath
+            ? [extracted.contactSheetPath]
+            : undefined,
+          signal: request.signal,
         });
 
         const defaultVideoModel =

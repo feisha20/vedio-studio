@@ -5,6 +5,11 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
+import {
+  AgyAcpError,
+  listAgyAcpModels,
+  runAgyAcpPrompt,
+} from '@/lib/agy/acp-daemon';
 import type {
   AgyAsyncTaskSnapshot,
   AgyModelFamily,
@@ -32,6 +37,7 @@ interface AgyModelsCacheEntry {
 
 interface AgyAsyncTaskRecord extends AgyAsyncTaskSnapshot {
   process?: ChildProcess;
+  abortController?: AbortController;
   killTimer?: ReturnType<typeof setTimeout>;
   timeoutTimer?: ReturnType<typeof setTimeout>;
 }
@@ -449,16 +455,22 @@ export async function listAgyModels(options?: {
   }
 
   try {
-    const [version, modelsRes] = await Promise.all([
+    // Prefer persistent isolated ACP daemon (also pre-warms it on workspace load)
+    const [version, acpModels] = await Promise.all([
       getAgyVersion(cliPath),
-      execFileAsync(cliPath, ['models'], {
+      listAgyAcpModels(cliPath, options?.forceRefresh).catch(() => [] as AgyModelInfo[]),
+    ]);
+
+    let models = acpModels;
+    if (models.length === 0) {
+      const modelsRes = await execFileAsync(cliPath, ['models'], {
         env: buildSpawnEnv(),
         timeout: 20_000,
         maxBuffer: 4 * 1024 * 1024,
-      }),
-    ]);
+      });
+      models = parseAgyModelsOutput(modelsRes.stdout);
+    }
 
-    const models = parseAgyModelsOutput(modelsRes.stdout);
     const cachedAt = new Date().toISOString();
     if (models.length > 0) {
       globalForAgy.__agyModelsCache = {
@@ -542,34 +554,32 @@ export async function getAgyStatus(options?: {
   };
 }
 
-export async function runAgyPrintSync({
-  cliPath: customCliPath,
+async function runAgyPrintLegacy({
+  cliPath,
   prompt,
   model,
   effort,
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   addDirs,
   jsonSchema,
+  signal,
 }: {
-  cliPath?: string;
+  cliPath: string;
   prompt: string;
-  model?: string;
+  model: string;
   effort?: string;
   timeoutSec?: number;
   addDirs?: string[];
   jsonSchema?: string;
+  signal?: AbortSignal;
 }): Promise<AgyPrintResult> {
-  const cliPath = resolveAgyCliPath(customCliPath);
-  if (!cliPath) {
-    throw new Error(
-      '未检测到本机 Antigravity CLI（agy），请先安装并执行 agy login，或在「工作台设置」中指定可执行路径。'
-    );
+  if (signal?.aborted) {
+    throw new Error('请求已取消');
   }
 
-  const resolvedModel = normalizeAgyModelForExecution(model || '');
   const args = buildAgyPrintArgs({
     prompt,
-    model: resolvedModel,
+    model,
     effort,
     timeoutSec,
     addDirs,
@@ -586,9 +596,32 @@ export async function runAgyPrintSync({
     let stderr = '';
     let settled = false;
 
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) {
+        signal.removeEventListener('abort', onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      child.kill('SIGTERM');
+      setTimeout(() => {
+        if (!child.killed) child.kill('SIGKILL');
+      }, 2_000).unref();
+      reject(new Error('请求已取消'));
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
+      cleanup();
       child.kill('SIGTERM');
       setTimeout(() => {
         if (!child.killed) child.kill('SIGKILL');
@@ -610,20 +643,97 @@ export async function runAgyPrintSync({
     child.on('error', (err) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       reject(new Error(`无法启动 Antigravity CLI：${err.message}`));
     });
 
     child.on('close', (code) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       try {
         resolve(parseAgyPrintJsonOutput(stdout, stderr, code ?? 1));
       } catch (err) {
         reject(err);
       }
     });
+  });
+}
+
+export async function runAgyPrintSync({
+  cliPath: customCliPath,
+  prompt,
+  model,
+  effort,
+  timeoutSec = DEFAULT_TIMEOUT_SEC,
+  addDirs,
+  jsonSchema,
+  imageLocalPaths,
+  signal,
+  onTextDelta,
+}: {
+  cliPath?: string;
+  prompt: string;
+  model?: string;
+  effort?: string;
+  timeoutSec?: number;
+  addDirs?: string[];
+  jsonSchema?: string;
+  imageLocalPaths?: string[];
+  signal?: AbortSignal;
+  onTextDelta?: (delta: string) => void;
+}): Promise<AgyPrintResult> {
+  const cliPath = resolveAgyCliPath(customCliPath);
+  if (!cliPath) {
+    throw new Error(
+      '未检测到本机 Antigravity CLI（agy），请先安装并执行 agy login，或在「工作台设置」中指定可执行路径。'
+    );
+  }
+
+  const resolvedModel = normalizeAgyModelForExecution(model || '');
+
+  // Prefer persistent isolated ACP daemon when no --json-schema is required
+  if (!jsonSchema?.trim()) {
+    try {
+      return await runAgyAcpPrompt({
+        cliPath,
+        prompt,
+        model: resolvedModel,
+        effort,
+        timeoutSec,
+        imageLocalPaths,
+        signal,
+        onTextDelta,
+      });
+    } catch (err) {
+      if (signal?.aborted) {
+        throw new Error('请求已取消');
+      }
+      if (
+        err instanceof AgyAcpError &&
+        (err.code === 'aborted' || err.code === 'auth' || err.code === 'timeout')
+      ) {
+        throw err;
+      }
+      if (
+        err instanceof Error &&
+        /agy login|已取消|执行超时/i.test(err.message)
+      ) {
+        throw err;
+      }
+      // Fall back to legacy --print if ACP is unsupported/unavailable
+    }
+  }
+
+  return runAgyPrintLegacy({
+    cliPath,
+    prompt,
+    model: resolvedModel,
+    effort,
+    timeoutSec,
+    addDirs,
+    jsonSchema,
+    signal,
   });
 }
 
@@ -659,6 +769,7 @@ export function submitAgyAsyncTask({
   timeoutSec = DEFAULT_TIMEOUT_SEC,
   addDirs,
   jsonSchema,
+  imageLocalPaths,
 }: {
   cliPath?: string;
   prompt: string;
@@ -667,6 +778,7 @@ export function submitAgyAsyncTask({
   timeoutSec?: number;
   addDirs?: string[];
   jsonSchema?: string;
+  imageLocalPaths?: string[];
 }): AgyAsyncTaskSnapshot {
   const cliPath = resolveAgyCliPath(customCliPath);
   if (!cliPath) {
@@ -676,35 +788,19 @@ export function submitAgyAsyncTask({
   }
 
   const resolvedModel = normalizeAgyModelForExecution(model || '');
-  const args = buildAgyPrintArgs({
-    prompt,
-    model: resolvedModel,
-    effort,
-    timeoutSec,
-    addDirs,
-    jsonSchema,
-  });
-
   const taskId = `agy-${randomUUID()}`;
   const registry = getTaskRegistry();
   pruneOldTasks(registry);
 
-  const child = spawn(cliPath, args, {
-    env: buildSpawnEnv(),
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-
+  const abortController = new AbortController();
   const record: AgyAsyncTaskRecord = {
     taskId,
     status: 'running',
     model: resolvedModel,
     startedAt: new Date().toISOString(),
-    process: child,
+    abortController,
   };
   registry.set(taskId, record);
-
-  let stdout = '';
-  let stderr = '';
 
   const clearTimers = () => {
     if (record.timeoutTimer) {
@@ -723,43 +819,37 @@ export function submitAgyAsyncTask({
     record.error =
       'Antigravity CLI 执行超时，可在「工作台设置」中调大单次超时时间或改用更轻量模型。';
     record.finishedAt = new Date().toISOString();
-    child.kill('SIGTERM');
-    record.killTimer = setTimeout(() => {
-      if (!child.killed) child.kill('SIGKILL');
-    }, 2_000);
-    record.killTimer.unref();
+    abortController.abort();
   }, (Math.max(15, Math.min(600, timeoutSec)) + 15) * 1000);
   record.timeoutTimer.unref();
 
-  child.stdout?.on('data', (chunk: Buffer) => {
-    stdout += chunk.toString('utf8');
-  });
-  child.stderr?.on('data', (chunk: Buffer) => {
-    stderr += chunk.toString('utf8');
-  });
-
-  child.on('error', (err) => {
-    clearTimers();
-    if (record.status !== 'running') return;
-    record.status = 'failed';
-    record.error = `无法启动 Antigravity CLI：${err.message}`;
-    record.finishedAt = new Date().toISOString();
-    record.process = undefined;
-  });
-
-  child.on('close', (code) => {
-    clearTimers();
-    record.process = undefined;
-    if (record.status !== 'running') return;
-    try {
-      record.result = parseAgyPrintJsonOutput(stdout, stderr, code ?? 1);
+  void runAgyPrintSync({
+    cliPath,
+    prompt,
+    model: resolvedModel,
+    effort,
+    timeoutSec,
+    addDirs,
+    jsonSchema,
+    imageLocalPaths,
+    signal: abortController.signal,
+  })
+    .then((result) => {
+      clearTimers();
+      if (record.status !== 'running') return;
+      record.result = result;
       record.status = 'completed';
-    } catch (err) {
+      record.finishedAt = new Date().toISOString();
+      record.abortController = undefined;
+    })
+    .catch((err) => {
+      clearTimers();
+      if (record.status !== 'running') return;
       record.status = 'failed';
       record.error = err instanceof Error ? err.message : String(err);
-    }
-    record.finishedAt = new Date().toISOString();
-  });
+      record.finishedAt = new Date().toISOString();
+      record.abortController = undefined;
+    });
 
   return toPublicSnapshot(record);
 }
@@ -780,6 +870,11 @@ export function cancelAgyAsyncTask(taskId: string): boolean {
   if (record.timeoutTimer) {
     clearTimeout(record.timeoutTimer);
     record.timeoutTimer = undefined;
+  }
+
+  if (record.abortController) {
+    record.abortController.abort();
+    record.abortController = undefined;
   }
 
   const proc = record.process;

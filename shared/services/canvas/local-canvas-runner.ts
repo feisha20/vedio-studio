@@ -776,6 +776,7 @@ export async function executeLocalCanvasNode({
         model: resolvedModel,
         timeoutSec: settings.agyTimeoutSec,
         addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
+        imageLocalPaths,
       });
 
       const nextRun = await updateLocalCanvasRun({

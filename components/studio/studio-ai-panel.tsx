@@ -143,6 +143,7 @@ export function StudioAiPanel({
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const handledQueuedIdRef = useRef<number | null>(null);
@@ -202,7 +203,8 @@ export function StudioAiPanel({
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || streaming) return;
+      if (!text || streaming || sendingRef.current) return;
+      sendingRef.current = true;
 
       const userMsg: StudioAiChatMessage = {
         id: `u-${Date.now().toString(36)}`,
@@ -345,6 +347,7 @@ export function StudioAiPanel({
           toast.error(msg);
         }
       } finally {
+        sendingRef.current = false;
         setStreaming(false);
         setStatusText('');
         abortRef.current = null;
@@ -637,7 +640,12 @@ export function StudioAiPanel({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
+              if (
+                e.key === 'Enter' &&
+                !e.shiftKey &&
+                !e.nativeEvent.isComposing &&
+                e.keyCode !== 229
+              ) {
                 e.preventDefault();
                 void sendMessage(input);
               }

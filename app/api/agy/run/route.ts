@@ -63,6 +63,8 @@ export async function POST(request: Request) {
           ? body.timeoutSec
           : settings.agyTimeoutSec,
       addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
+      imageLocalPaths,
+      signal: request.signal,
       jsonSchema:
         typeof body.jsonSchema === 'string' ? body.jsonSchema : undefined,
     });
