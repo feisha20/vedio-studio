@@ -172,6 +172,18 @@ export function providerSettingsToGflowConfig(
       settings?.gflowTransport || DEFAULT_PROVIDER_SETTINGS.gflowTransport,
     flowMcpUrl:
       settings?.flowMcpUrl ?? DEFAULT_PROVIDER_SETTINGS.flowMcpUrl,
+    flowMcpPauseMinSec:
+      typeof settings?.flowMcpPauseMinSec === 'number'
+        ? settings.flowMcpPauseMinSec
+        : DEFAULT_PROVIDER_SETTINGS.flowMcpPauseMinSec,
+    flowMcpPauseMaxSec:
+      typeof settings?.flowMcpPauseMaxSec === 'number'
+        ? settings.flowMcpPauseMaxSec
+        : DEFAULT_PROVIDER_SETTINGS.flowMcpPauseMaxSec,
+    flowMcpBatchImages:
+      typeof settings?.flowMcpBatchImages === 'boolean'
+        ? settings.flowMcpBatchImages
+        : DEFAULT_PROVIDER_SETTINGS.flowMcpBatchImages,
     mcpUrl:
       settings?.gflowMcpUrl?.trim() || DEFAULT_PROVIDER_SETTINGS.gflowMcpUrl,
     daemonToken:

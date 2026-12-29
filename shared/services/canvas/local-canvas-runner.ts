@@ -88,7 +88,7 @@ function buildInputSummary(
   };
 }
 
-function createGeneratedMedia(
+export function createGeneratedMedia(
   url: string,
   nodeType: 'image' | 'video' | 'audio',
   extra?: Partial<CanvasNodeMedia>
@@ -134,7 +134,7 @@ function getPrimaryMediaInput(descriptor: CanvasMediaTaskDescriptor) {
   return { mediaUrl: null, mediaKind: null };
 }
 
-function resolveUpstreamInputRef(item: {
+export function resolveUpstreamInputRef(item: {
   url: string;
   localPath?: string | null;
   flowMediaId?: string | null;

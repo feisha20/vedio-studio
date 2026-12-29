@@ -42,6 +42,11 @@ export interface StudioQueueItem {
   skipReason?: string;
   errorMessage?: string;
   estimatedMaxCredits: number;
+  dependsOn?: string[];
+  executionLane?: 'local' | 'flow';
+  isFlowImage?: boolean;
+  aspectRatio?: string;
+  statusHint?: string;
 }
 
 interface StudioQueuePanelProps {
@@ -91,8 +96,10 @@ export function StudioQueuePanel({
     .reduce((sum, it) => sum + it.estimatedMaxCredits, 0);
 
   const errorItem =
-    status === 'error' && items[currentIndex]?.status === 'failed'
-      ? items[currentIndex]
+    status === 'error'
+      ? (items[currentIndex]?.status === 'failed'
+          ? items[currentIndex]
+          : items.find((it) => it.status === 'failed') || null)
       : null;
 
   const dotClass =
@@ -309,8 +316,8 @@ export function StudioQueuePanel({
           items.map((item, idx) => {
             const meta = NODE_TYPE_META[item.nodeType];
             const isCurrent =
-              (status === 'running' || status === 'paused' || status === 'error') &&
-              idx === currentIndex;
+              item.status === 'running' ||
+              ((status === 'paused' || status === 'error') && idx === currentIndex);
             return (
               <button
                 key={item.nodeId}
@@ -341,9 +348,9 @@ export function StudioQueuePanel({
 
                 <span className="shrink-0 text-[10px] font-medium">
                   {item.status === 'running' ? (
-                    <span className="inline-flex items-center gap-0.5 text-indigo-700">
-                      <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
-                      运行中
+                    <span className="inline-flex max-w-[110px] items-center gap-0.5 truncate text-indigo-700">
+                      <LoaderCircle className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
+                      <span className="truncate">{item.statusHint || '运行中'}</span>
                     </span>
                   ) : item.status === 'success' ? (
                     <span className="inline-flex items-center gap-0.5 text-emerald-700">

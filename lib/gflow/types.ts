@@ -9,6 +9,9 @@ import type {
 export interface GflowConfig {
   transport: GflowTransportMode;
   flowMcpUrl?: string;
+  flowMcpPauseMinSec?: number;
+  flowMcpPauseMaxSec?: number;
+  flowMcpBatchImages?: boolean;
   mcpUrl: string;
   daemonToken: string;
   cliPath: string;

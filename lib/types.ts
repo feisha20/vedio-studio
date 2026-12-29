@@ -32,6 +32,9 @@ export interface ProviderSettings {
   // Google Flow (gflow CLI & MCP) settings
   gflowTransport: GflowTransportMode;
   flowMcpUrl: string;
+  flowMcpPauseMinSec: number;
+  flowMcpPauseMaxSec: number;
+  flowMcpBatchImages: boolean;
   gflowMcpUrl: string;
   gflowDaemonToken: string;
   gflowCliPath: string;

@@ -188,7 +188,7 @@ export function splitNarrationAcrossShots(
   if (!cleaned || shotCount <= 0) return [];
   if (shotCount === 1) return [cleaned];
 
-  let clauses = cleaned
+  const clauses = cleaned
     .split(/(?<=[。！？!?；;])|\n+/)
     .map((s) => s.trim())
     .filter(Boolean);

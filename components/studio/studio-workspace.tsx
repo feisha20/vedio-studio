@@ -75,6 +75,7 @@ import type { ViralBreakdownAnalysis } from '@/lib/video/viral-analyzer';
 import {
   computePipelineExecutionPlan,
   countDownstreamRunnableNodes,
+  selectNextPipelineDispatch,
   type PipelineRunMode,
 } from '@/shared/lib/canvas/pipeline';
 import {
@@ -276,7 +277,8 @@ function StudioWorkspaceInner({
   const queueItemsRef = useRef<StudioQueueItem[]>([]);
   const queueCancelRef = useRef(false);
   const queuePauseRef = useRef(false);
-  const queueActiveRunRef = useRef<{ nodeId: string; runId: string } | null>(null);
+  const queueActiveRunsRef = useRef<Map<string, string>>(new Map());
+  const queueActiveBatchIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     queueItemsRef.current = queueItems;
@@ -731,7 +733,7 @@ function StudioWorkspaceInner({
 
         let currentRun = run;
         if (currentRun?.status === 'running' && currentRun?.id) {
-          queueActiveRunRef.current = { nodeId, runId: currentRun.id };
+          queueActiveRunsRef.current.set(nodeId, currentRun.id);
           while (
             currentRun?.status === 'running' ||
             currentRun?.status === 'pending'
@@ -741,7 +743,7 @@ function StudioWorkspaceInner({
                 `/api/canvas/${initialCanvas.id}/runs/${currentRun.id}/cancel`,
                 { method: 'POST' }
               ).catch(() => undefined);
-              queueActiveRunRef.current = null;
+              queueActiveRunsRef.current.delete(nodeId);
               applyNodePatchLocal({
                 nodeId,
                 status: 'idle',
@@ -767,7 +769,7 @@ function StudioWorkspaceInner({
             }
             currentRun = polled.run;
           }
-          queueActiveRunRef.current = null;
+          queueActiveRunsRef.current.delete(nodeId);
         }
 
         if (currentRun?.status === 'success') {
@@ -797,7 +799,178 @@ function StudioWorkspaceInner({
           delete next[nodeId];
           return next;
         });
-        queueActiveRunRef.current = null;
+        queueActiveRunsRef.current.delete(nodeId);
+      }
+    },
+    [applyNodePatchLocal, initialCanvas.id, persistGraph]
+  );
+
+  const executeFlowImageBatchAndWait = useCallback(
+    async (
+      nodeIds: string[],
+      onProgress?: (text: string) => void
+    ): Promise<{
+      fallbackToSingle?: boolean;
+      canceled?: boolean;
+      succeededNodeIds: string[];
+      failedNodeIds: string[];
+      error?: string;
+    }> => {
+      setExecutingNodeIds((prev) => {
+        const next = { ...prev };
+        for (const id of nodeIds) next[id] = true;
+        return next;
+      });
+      for (const id of nodeIds) {
+        applyNodePatchLocal({ nodeId: id, status: 'running', errorMessage: null });
+      }
+
+      const clearExecuting = () => {
+        setExecutingNodeIds((prev) => {
+          const next = { ...prev };
+          for (const id of nodeIds) delete next[id];
+          return next;
+        });
+      };
+
+      try {
+        let res = await fetch(`/api/canvas/${initialCanvas.id}/nodes/batch-images`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ nodeIds, revision: revisionRef.current }),
+        });
+        let json = await res.json();
+        if (json.message === 'revision_conflict') {
+          const synced = await persistGraph();
+          if (synced) {
+            res = await fetch(`/api/canvas/${initialCanvas.id}/nodes/batch-images`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ nodeIds, revision: revisionRef.current }),
+            });
+            json = await res.json();
+          }
+        }
+        if (!res.ok || json.code !== 0) {
+          throw new Error(json.message || '批量出图启动失败');
+        }
+
+        const startData = json.data || {};
+        if (startData.fallbackToSingle) {
+          for (const id of nodeIds) {
+            applyNodePatchLocal({ nodeId: id, status: 'idle', errorMessage: null });
+          }
+          clearExecuting();
+          return {
+            fallbackToSingle: true,
+            succeededNodeIds: [],
+            failedNodeIds: [],
+            error: startData.reason,
+          };
+        }
+
+        if (typeof startData.revision === 'number') {
+          revisionRef.current = startData.revision;
+        }
+        if (Array.isArray(startData.nodePatches)) {
+          for (const p of startData.nodePatches) {
+            applyNodePatchLocal(p as CanvasNodePatch);
+          }
+        }
+
+        const batchId = String(startData.batchId || '');
+        if (!batchId) {
+          throw new Error('批量出图未返回 batchId');
+        }
+        queueActiveBatchIdRef.current = batchId;
+
+        for (;;) {
+          if (queueCancelRef.current) {
+            await fetch(
+              `/api/canvas/${initialCanvas.id}/nodes/batch-images?batchId=${encodeURIComponent(batchId)}`,
+              { method: 'DELETE' }
+            ).catch(() => undefined);
+            queueActiveBatchIdRef.current = null;
+            for (const id of nodeIds) {
+              applyNodePatchLocal({ nodeId: id, status: 'idle', errorMessage: null });
+            }
+            return { canceled: true, succeededNodeIds: [], failedNodeIds: [] };
+          }
+
+          await new Promise((r) => setTimeout(r, 3000));
+          if (queueCancelRef.current) continue;
+
+          const pollRes = await fetch(
+            `/api/canvas/${initialCanvas.id}/nodes/batch-images?batchId=${encodeURIComponent(batchId)}`,
+            { cache: 'no-store' }
+          );
+          const pollJson = await pollRes.json();
+          if (!pollRes.ok || pollJson.code !== 0) continue;
+          const polled = pollJson.data || {};
+
+          if (polled.status === 'running') {
+            if (typeof polled.progress === 'string' && polled.progress.trim()) {
+              onProgress?.(polled.progress.trim());
+            }
+            continue;
+          }
+
+          queueActiveBatchIdRef.current = null;
+          if (typeof polled.revision === 'number') {
+            revisionRef.current = polled.revision;
+          }
+          if (Array.isArray(polled.nodePatches)) {
+            for (const p of polled.nodePatches) {
+              applyNodePatchLocal(p as CanvasNodePatch);
+            }
+          }
+
+          if (polled.status === 'cancelled') {
+            return { canceled: true, succeededNodeIds: [], failedNodeIds: [] };
+          }
+          if (polled.status === 'fallback') {
+            return {
+              fallbackToSingle: true,
+              succeededNodeIds: [],
+              failedNodeIds: [],
+              error: polled.error || 'Agent 批量模式不可用',
+            };
+          }
+          if (polled.status === 'failed') {
+            return {
+              succeededNodeIds: [],
+              failedNodeIds:
+                Array.isArray(polled.failedNodeIds) && polled.failedNodeIds.length > 0
+                  ? (polled.failedNodeIds as string[])
+                  : nodeIds,
+              error: polled.error || 'Flow Agent 批量出图失败',
+            };
+          }
+
+          return {
+            succeededNodeIds: Array.isArray(polled.succeededNodeIds)
+              ? (polled.succeededNodeIds as string[])
+              : [],
+            failedNodeIds: Array.isArray(polled.failedNodeIds)
+              ? (polled.failedNodeIds as string[])
+              : [],
+            error: polled.error || undefined,
+          };
+        }
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : '批量出图失败';
+        for (const id of nodeIds) {
+          applyNodePatchLocal({ nodeId: id, status: 'idle', errorMessage: null });
+        }
+        return {
+          fallbackToSingle: true,
+          succeededNodeIds: [],
+          failedNodeIds: [],
+          error: msg,
+        };
+      } finally {
+        queueActiveBatchIdRef.current = null;
+        clearExecuting();
       }
     },
     [applyNodePatchLocal, initialCanvas.id, persistGraph]
@@ -817,73 +990,302 @@ function StudioWorkspaceInner({
         return;
       }
 
-      let items = [...initialItems];
+      let items = initialItems.map((it, idx) =>
+        idx >= startIdx && it.status === 'failed'
+          ? { ...it, status: 'pending' as const, errorMessage: undefined, statusHint: undefined }
+          : it
+      );
+      queueItemsRef.current = items;
       setQueueItems(items);
 
-      for (let i = startIdx; i < items.length; i++) {
+      const updateItems = (next: StudioQueueItem[]) => {
+        items = next;
+        queueItemsRef.current = next;
+        setQueueItems(next);
+      };
+
+      const inFlight = new Map<
+        string,
+        {
+          lane: 'local' | 'flow';
+          nodeIds: string[];
+          promise: Promise<{
+            key: string;
+            lane: 'local' | 'flow';
+            kind: 'single' | 'batch';
+            nodeIds: string[];
+            ok: boolean;
+            canceled?: boolean;
+            fallbackToSingle?: boolean;
+            succeededNodeIds?: string[];
+            failedNodeIds?: string[];
+            error?: string;
+          }>;
+        }
+      >();
+
+      let batchDisabledForRun = false;
+      let stoppedOnError = false;
+      let firstFailedIdx = -1;
+      let firstFailedTitle = '';
+
+      while (true) {
         if (queueCancelRef.current) {
-          items = items.map((it, idx) =>
-            idx >= i && it.status === 'pending'
-              ? { ...it, status: 'canceled' }
-              : it
+          if (inFlight.size === 0) {
+            updateItems(
+              items.map((it) =>
+                it.status === 'pending' || it.status === 'running'
+                  ? { ...it, status: 'canceled', statusHint: undefined }
+                  : it
+              )
+            );
+            setQueueStatus('idle');
+            toast.info('已停止顺跑队列');
+            return;
+          }
+        } else if (!stoppedOnError && !queuePauseRef.current) {
+          const flowLaneBusy = [...inFlight.values()].some((t) => t.lane === 'flow');
+          const localRunningCount = [...inFlight.values()].filter(
+            (t) => t.lane === 'local'
+          ).length;
+
+          const decisions = selectNextPipelineDispatch(items, {
+            flowLaneBusy,
+            localRunningCount,
+            maxLocalConcurrency: 2,
+            enableFlowImageBatch: !batchDisabledForRun,
+            maxImageBatchSize: 12,
+          });
+
+          for (const d of decisions) {
+            if (d.kind === 'local') {
+              for (const nodeId of d.nodeIds) {
+                const idx = items.findIndex((it) => it.nodeId === nodeId);
+                if (idx >= 0) setQueueIndex(idx);
+                updateItems(
+                  items.map((it) =>
+                    it.nodeId === nodeId
+                      ? {
+                          ...it,
+                          status: 'running',
+                          errorMessage: undefined,
+                          statusHint: '并行中',
+                        }
+                      : it
+                  )
+                );
+                const key = `local:${nodeId}`;
+                inFlight.set(key, {
+                  lane: 'local',
+                  nodeIds: [nodeId],
+                  promise: executeSingleNodeAndWait(nodeId).then((res) => ({
+                    key,
+                    lane: 'local' as const,
+                    kind: 'single' as const,
+                    nodeIds: [nodeId],
+                    ok: res.ok,
+                    canceled: res.canceled,
+                    error: res.error,
+                  })),
+                });
+              }
+            } else if (d.kind === 'flow_image_batch') {
+              const idSet = new Set(d.nodeIds);
+              const firstIdx = items.findIndex((it) => idSet.has(it.nodeId));
+              if (firstIdx >= 0) setQueueIndex(firstIdx);
+              updateItems(
+                items.map((it) =>
+                  idSet.has(it.nodeId)
+                    ? {
+                        ...it,
+                        status: 'running',
+                        errorMessage: undefined,
+                        statusHint: `批量出图 ${d.nodeIds.length} 张`,
+                      }
+                    : it
+                )
+              );
+              const key = `batch:${d.nodeIds[0]}`;
+              toast.info(`已合并 ${d.nodeIds.length} 张关键帧走 Flow Agent 批量出图`);
+              inFlight.set(key, {
+                lane: 'flow',
+                nodeIds: d.nodeIds,
+                promise: executeFlowImageBatchAndWait(d.nodeIds, (progressText) => {
+                  const short = progressText.length > 14 ? `${progressText.slice(0, 14)}…` : progressText;
+                  updateItems(
+                    items.map((it) =>
+                      idSet.has(it.nodeId) && it.status === 'running'
+                        ? { ...it, statusHint: short }
+                        : it
+                    )
+                  );
+                }).then((res) => ({
+                  key,
+                  lane: 'flow' as const,
+                  kind: 'batch' as const,
+                  nodeIds: d.nodeIds,
+                  ok: !res.fallbackToSingle && !res.canceled && res.failedNodeIds.length === 0,
+                  canceled: res.canceled,
+                  fallbackToSingle: res.fallbackToSingle,
+                  succeededNodeIds: res.succeededNodeIds,
+                  failedNodeIds: res.failedNodeIds,
+                  error: res.error,
+                })),
+              });
+            } else if (d.kind === 'flow_single') {
+              const idx = items.findIndex((it) => it.nodeId === d.nodeId);
+              if (idx >= 0) setQueueIndex(idx);
+              updateItems(
+                items.map((it) =>
+                  it.nodeId === d.nodeId
+                    ? {
+                        ...it,
+                        status: 'running',
+                        errorMessage: undefined,
+                        statusHint: undefined,
+                      }
+                    : it
+                )
+              );
+              const key = `flow:${d.nodeId}`;
+              inFlight.set(key, {
+                lane: 'flow',
+                nodeIds: [d.nodeId],
+                promise: executeSingleNodeAndWait(d.nodeId).then((res) => ({
+                  key,
+                  lane: 'flow' as const,
+                  kind: 'single' as const,
+                  nodeIds: [d.nodeId],
+                  ok: res.ok,
+                  canceled: res.canceled,
+                  error: res.error,
+                })),
+              });
+            }
+          }
+        }
+
+        if (inFlight.size === 0) {
+          if (stoppedOnError) {
+            if (firstFailedIdx >= 0) setQueueIndex(firstFailedIdx);
+            setQueueStatus('error');
+            toast.error(`顺跑暂停：${firstFailedTitle || '节点'} 失败`);
+            return;
+          }
+          if (queuePauseRef.current) {
+            const nextPendingIdx = items.findIndex((it) => it.status === 'pending');
+            if (nextPendingIdx >= 0) setQueueIndex(nextPendingIdx);
+            setQueueStatus('paused');
+            toast.info('已暂停顺跑队列');
+            return;
+          }
+          if (queueCancelRef.current) {
+            updateItems(
+              items.map((it) =>
+                it.status === 'pending'
+                  ? { ...it, status: 'canceled', statusHint: undefined }
+                  : it
+              )
+            );
+            setQueueStatus('idle');
+            return;
+          }
+          const hasPendingLeft = items.some((it) => it.status === 'pending');
+          if (hasPendingLeft) {
+            const failedIdx = items.findIndex((it) => it.status === 'failed');
+            if (failedIdx >= 0) {
+              setQueueIndex(failedIdx);
+              setQueueStatus('error');
+              return;
+            }
+          }
+          setQueueStatus('completed');
+          toast.success('一键顺跑队列全部完成！');
+          return;
+        }
+
+        const settled = await Promise.race([...inFlight.values()].map((t) => t.promise));
+        inFlight.delete(settled.key);
+
+        if (settled.canceled || queueCancelRef.current) {
+          const idSet = new Set(settled.nodeIds);
+          updateItems(
+            items.map((it) =>
+              idSet.has(it.nodeId)
+                ? { ...it, status: 'canceled', statusHint: undefined }
+                : it
+            )
           );
-          setQueueItems(items);
-          setQueueStatus('idle');
-          toast.info('已停止顺跑队列');
-          return;
-        }
-
-        if (queuePauseRef.current) {
-          setQueueIndex(i);
-          setQueueStatus('paused');
-          toast.info('已暂停顺跑队列');
-          return;
-        }
-
-        if (items[i].status === 'skipped' || items[i].status === 'success') {
           continue;
         }
 
-        setQueueIndex(i);
-        items = items.map((it, idx) =>
-          idx === i ? { ...it, status: 'running', errorMessage: undefined } : it
-        );
-        setQueueItems(items);
+        if (settled.kind === 'batch') {
+          const idSet = new Set(settled.nodeIds);
+          if (settled.fallbackToSingle) {
+            batchDisabledForRun = true;
+            updateItems(
+              items.map((it) =>
+                idSet.has(it.nodeId)
+                  ? { ...it, status: 'pending', statusHint: undefined }
+                  : it
+              )
+            );
+            toast.info('Agent 批量出图不可用，已自动回退为逐张生成');
+            continue;
+          }
 
-        const res = await executeSingleNodeAndWait(items[i].nodeId);
-        if (res.canceled || queueCancelRef.current) {
-          items = items.map((it, idx) =>
-            idx === i || (idx > i && it.status === 'pending')
-              ? { ...it, status: 'canceled' }
-              : it
+          const okSet = new Set(settled.succeededNodeIds || []);
+          const failSet = new Set(settled.failedNodeIds || []);
+          updateItems(
+            items.map((it) => {
+              if (okSet.has(it.nodeId)) {
+                return { ...it, status: 'success', errorMessage: undefined, statusHint: undefined };
+              }
+              if (failSet.has(it.nodeId)) {
+                return {
+                  ...it,
+                  status: 'failed',
+                  errorMessage: settled.error || '批量出图未返回该镜画面',
+                  statusHint: undefined,
+                };
+              }
+              return it;
+            })
           );
-          setQueueItems(items);
-          setQueueStatus('idle');
-          return;
+          if (failSet.size > 0 && !stoppedOnError) {
+            stoppedOnError = true;
+            firstFailedIdx = items.findIndex((it) => failSet.has(it.nodeId));
+            firstFailedTitle = firstFailedIdx >= 0 ? items[firstFailedIdx].title : '关键帧';
+          }
+          continue;
         }
 
-        if (!res.ok) {
-          items = items.map((it, idx) =>
-            idx === i
-              ? { ...it, status: 'failed', errorMessage: res.error }
-              : it
+        const nodeId = settled.nodeIds[0];
+        if (settled.ok) {
+          updateItems(
+            items.map((it) =>
+              it.nodeId === nodeId
+                ? { ...it, status: 'success', errorMessage: undefined, statusHint: undefined }
+                : it
+            )
           );
-          setQueueItems(items);
-          setQueueStatus('error');
-          toast.error(`顺跑暂停：${items[i].title} 失败`);
-          return;
+        } else {
+          updateItems(
+            items.map((it) =>
+              it.nodeId === nodeId
+                ? { ...it, status: 'failed', errorMessage: settled.error, statusHint: undefined }
+                : it
+            )
+          );
+          if (!stoppedOnError) {
+            stoppedOnError = true;
+            firstFailedIdx = items.findIndex((it) => it.nodeId === nodeId);
+            firstFailedTitle = firstFailedIdx >= 0 ? items[firstFailedIdx].title : '节点';
+          }
         }
-
-        items = items.map((it, idx) =>
-          idx === i ? { ...it, status: 'success', errorMessage: undefined } : it
-        );
-        setQueueItems(items);
       }
-
-      setQueueStatus('completed');
-      toast.success('一键顺跑队列全部完成！');
     },
-    [executeSingleNodeAndWait, persistGraph]
+    [executeFlowImageBatchAndWait, executeSingleNodeAndWait, persistGraph]
   );
 
   const handleStartPipeline = useCallback(
@@ -919,6 +1321,10 @@ function StudioWorkspaceInner({
         status: it.skipped ? 'skipped' : 'pending',
         skipReason: it.skipReason,
         estimatedMaxCredits: it.estimatedMaxCredits,
+        dependsOn: it.dependsOn,
+        executionLane: it.executionLane,
+        isFlowImage: it.isFlowImage,
+        aspectRatio: it.aspectRatio,
       }));
       void runQueueFromIndex(items, 0);
     },
@@ -1347,7 +1753,7 @@ function StudioWorkspaceInner({
       const templateReport = prevNodes.find((n) => n.id === 'text-viral-breakdown');
 
       let nextNodes = [...prevNodes];
-      let nextEdges = [...prevEdges];
+      const nextEdges = [...prevEdges];
       let anchorNodeId = '';
       let anchorX = (srcNode?.position.x ?? 60) + 360;
       let anchorY = srcNode?.position.y ?? 80;
@@ -2264,9 +2670,18 @@ function StudioWorkspaceInner({
             }}
             onStop={() => {
               queueCancelRef.current = true;
-              if (queueActiveRunRef.current) {
-                void handleCancelNode(queueActiveRunRef.current.nodeId);
-              } else {
+              const activeNodeIds = [...queueActiveRunsRef.current.keys()];
+              const activeBatchId = queueActiveBatchIdRef.current;
+              if (activeBatchId) {
+                void fetch(
+                  `/api/canvas/${initialCanvas.id}/nodes/batch-images?batchId=${encodeURIComponent(activeBatchId)}`,
+                  { method: 'DELETE' }
+                ).catch(() => undefined);
+              }
+              for (const nid of activeNodeIds) {
+                void handleCancelNode(nid);
+              }
+              if (activeNodeIds.length === 0 && !activeBatchId) {
                 setQueueStatus('idle');
               }
             }}

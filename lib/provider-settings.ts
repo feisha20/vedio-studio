@@ -5,6 +5,9 @@ import type { ProviderSettings } from '@/lib/types';
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   gflowTransport: 'auto',
   flowMcpUrl: '',
+  flowMcpPauseMinSec: 5,
+  flowMcpPauseMaxSec: 15,
+  flowMcpBatchImages: true,
   gflowMcpUrl: 'http://127.0.0.1:8000/mcp',
   gflowDaemonToken: '',
   gflowCliPath: '',
@@ -37,6 +40,9 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 const baseSchema = z.object({
   gflowTransport: z.enum(['auto', 'flow-mcp', 'mcp', 'cli']),
   flowMcpUrl: z.string(),
+  flowMcpPauseMinSec: z.number().int().min(0).max(180),
+  flowMcpPauseMaxSec: z.number().int().min(0).max(180),
+  flowMcpBatchImages: z.boolean(),
   gflowMcpUrl: z.string(),
   gflowDaemonToken: z.string(),
   gflowCliPath: z.string(),
@@ -201,6 +207,22 @@ export function normalizeProviderSettings(
       ? Math.min(500, Math.floor(rawMaxCredits))
       : DEFAULT_PROVIDER_SETTINGS.gflowMaxCredits;
 
+  const rawPauseMin = Number(input.flowMcpPauseMinSec);
+  const flowMcpPauseMinSec = Number.isFinite(rawPauseMin)
+    ? Math.max(0, Math.min(180, Math.round(rawPauseMin)))
+    : DEFAULT_PROVIDER_SETTINGS.flowMcpPauseMinSec;
+
+  const rawPauseMax = Number(input.flowMcpPauseMaxSec);
+  const parsedPauseMax = Number.isFinite(rawPauseMax)
+    ? Math.max(0, Math.min(180, Math.round(rawPauseMax)))
+    : DEFAULT_PROVIDER_SETTINGS.flowMcpPauseMaxSec;
+  const flowMcpPauseMaxSec = Math.max(flowMcpPauseMinSec, parsedPauseMax);
+
+  const flowMcpBatchImages =
+    typeof input.flowMcpBatchImages === 'boolean'
+      ? input.flowMcpBatchImages
+      : DEFAULT_PROVIDER_SETTINGS.flowMcpBatchImages;
+
   const gflowTransport =
     input.gflowTransport === 'flow-mcp' ||
     input.gflowTransport === 'mcp' ||
@@ -241,6 +263,9 @@ export function normalizeProviderSettings(
     gflowTransport,
     flowMcpUrl:
       typeof input.flowMcpUrl === 'string' ? input.flowMcpUrl.trim() : '',
+    flowMcpPauseMinSec,
+    flowMcpPauseMaxSec,
+    flowMcpBatchImages,
     gflowMcpUrl:
       typeof input.gflowMcpUrl === 'string' && input.gflowMcpUrl.trim()
         ? input.gflowMcpUrl.trim()

@@ -11,6 +11,8 @@ export type PipelineRunMode =
   | 'downstream'
   | 'downstream_pending';
 
+export type PipelineExecutionLane = 'local' | 'flow';
+
 export interface PipelinePlanItem {
   nodeId: string;
   nodeType: CanvasNodeType;
@@ -18,6 +20,107 @@ export interface PipelinePlanItem {
   skipped: boolean;
   skipReason?: string;
   estimatedMaxCredits: number;
+  dependsOn: string[];
+  executionLane: PipelineExecutionLane;
+  isFlowImage: boolean;
+  aspectRatio?: string;
+}
+
+export interface PipelineDispatchItem {
+  nodeId: string;
+  nodeType: CanvasNodeType;
+  status: 'pending' | 'running' | 'success' | 'failed' | 'skipped' | 'canceled';
+  dependsOn?: string[];
+  executionLane?: PipelineExecutionLane;
+  isFlowImage?: boolean;
+  aspectRatio?: string;
+}
+
+export type PipelineDispatchDecision =
+  | { kind: 'local'; nodeIds: string[] }
+  | { kind: 'flow_single'; nodeId: string }
+  | { kind: 'flow_image_batch'; nodeIds: string[]; aspectRatio: string };
+
+export function selectNextPipelineDispatch(
+  items: PipelineDispatchItem[],
+  options?: {
+    flowLaneBusy?: boolean;
+    localRunningCount?: number;
+    maxLocalConcurrency?: number;
+    enableFlowImageBatch?: boolean;
+    maxImageBatchSize?: number;
+  }
+): PipelineDispatchDecision[] {
+  const flowLaneBusy = Boolean(options?.flowLaneBusy);
+  const localRunningCount = options?.localRunningCount ?? 0;
+  const maxLocalConcurrency = options?.maxLocalConcurrency ?? 2;
+  const enableFlowImageBatch = Boolean(options?.enableFlowImageBatch);
+  const maxImageBatchSize = options?.maxImageBatchSize ?? 12;
+
+  const byId = new Map<string, PipelineDispatchItem>();
+  for (const item of items) byId.set(item.nodeId, item);
+
+  const isReady = (item: PipelineDispatchItem) => {
+    if (item.status !== 'pending') return false;
+    const deps = item.dependsOn || [];
+    for (const depId of deps) {
+      const dep = byId.get(depId);
+      if (!dep) continue;
+      if (dep.status !== 'success' && dep.status !== 'skipped') {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const ready = items.filter(isReady);
+  const decisions: PipelineDispatchDecision[] = [];
+
+  const localSlots = Math.max(0, maxLocalConcurrency - localRunningCount);
+  if (localSlots > 0) {
+    const localIds = ready
+      .filter((item) => item.executionLane === 'local')
+      .slice(0, localSlots)
+      .map((item) => item.nodeId);
+    if (localIds.length > 0) {
+      decisions.push({ kind: 'local', nodeIds: localIds });
+    }
+  }
+
+  if (!flowLaneBusy) {
+    const readyFlow = ready.filter((item) => item.executionLane !== 'local');
+    if (readyFlow.length > 0) {
+      if (enableFlowImageBatch) {
+        const groups = new Map<string, string[]>();
+        for (const item of readyFlow) {
+          if (!item.isFlowImage) continue;
+          const ar = item.aspectRatio || '16:9';
+          const list = groups.get(ar) || [];
+          list.push(item.nodeId);
+          groups.set(ar, list);
+        }
+        let bestAspect = '';
+        let bestIds: string[] = [];
+        for (const [ar, ids] of groups.entries()) {
+          if (ids.length >= 2 && ids.length > bestIds.length) {
+            bestAspect = ar;
+            bestIds = ids;
+          }
+        }
+        if (bestIds.length >= 2) {
+          decisions.push({
+            kind: 'flow_image_batch',
+            nodeIds: bestIds.slice(0, maxImageBatchSize),
+            aspectRatio: bestAspect,
+          });
+          return decisions;
+        }
+      }
+      decisions.push({ kind: 'flow_single', nodeId: readyFlow[0].nodeId });
+    }
+  }
+
+  return decisions;
 }
 
 export interface PipelineExecutionPlan {
@@ -74,15 +177,18 @@ export function computePipelineExecutionPlan(
 
   const byId = new Map<string, SerializedCanvasNode>();
   const adj = new Map<string, string[]>();
+  const revAdj = new Map<string, string[]>();
   for (const node of graph.nodes) {
     byId.set(node.id, node);
     adj.set(node.id, []);
+    revAdj.set(node.id, []);
   }
 
   for (const edge of graph.edges) {
     if (!byId.has(edge.source) || !byId.has(edge.target)) continue;
     if (edge.source === edge.target) continue;
     adj.get(edge.source)!.push(edge.target);
+    revAdj.get(edge.target)!.push(edge.source);
   }
 
   const scopeIds = new Set<string>();
@@ -207,6 +313,26 @@ export function computePipelineExecutionPlan(
       estimatedMaxCredits += nodeCredits;
     }
 
+    const dependsOn = (revAdj.get(node.id) || []).filter((srcId) => {
+      if (!scopeIds.has(srcId)) return false;
+      const src = byId.get(srcId);
+      return Boolean(src && src.type !== 'note');
+    });
+    const isAssembleVideo =
+      data.nodeType === 'video' &&
+      (data.model === 'gflow-video-assemble' ||
+        data.referenceMode === 'video_assemble');
+    const executionLane: PipelineExecutionLane =
+      data.nodeType === 'text' || data.nodeType === 'audio' || isAssembleVideo
+        ? 'local'
+        : 'flow';
+    const isFlowImage =
+      !skipped && data.nodeType === 'image' && data.inputMode !== 'upload';
+    const aspectRatio =
+      data.nodeType === 'image' || data.nodeType === 'video'
+        ? data.aspectRatio || '16:9'
+        : undefined;
+
     items.push({
       nodeId: node.id,
       nodeType: node.type,
@@ -214,6 +340,10 @@ export function computePipelineExecutionPlan(
       skipped,
       skipReason,
       estimatedMaxCredits: nodeCredits,
+      dependsOn: [...new Set(dependsOn)],
+      executionLane,
+      isFlowImage,
+      aspectRatio,
     });
   }
 

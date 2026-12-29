@@ -225,6 +225,63 @@ function GflowSettingsFields({
           </div>
         )}
 
+        {settings.gflowTransport === 'flow-mcp' || settings.gflowTransport === 'auto' ? (
+          <div className="grid gap-2 rounded-lg border border-indigo-200/70 bg-indigo-50/50 p-2.5 sm:col-span-2 sm:grid-cols-2">
+            <div className="grid gap-1">
+              <Label htmlFor="flowMcpPauseMinSec" className="text-[11px] font-medium text-slate-700">
+                Flow MCP 任务最小间隔（秒）
+              </Label>
+              <Input
+                id="flowMcpPauseMinSec"
+                type="number"
+                min={0}
+                max={180}
+                value={settings.flowMcpPauseMinSec}
+                onChange={(e) => {
+                  const nextMin = Math.max(0, Math.min(180, Number(e.target.value || 0)));
+                  onChange('flowMcpPauseMinSec', nextMin);
+                  if (settings.flowMcpPauseMaxSec < nextMin) {
+                    onChange('flowMcpPauseMaxSec', nextMin);
+                  }
+                }}
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
+
+            <div className="grid gap-1">
+              <Label htmlFor="flowMcpPauseMaxSec" className="text-[11px] font-medium text-slate-700">
+                Flow MCP 任务最大间隔（秒）
+              </Label>
+              <Input
+                id="flowMcpPauseMaxSec"
+                type="number"
+                min={0}
+                max={180}
+                value={settings.flowMcpPauseMaxSec}
+                onChange={(e) => {
+                  const nextMax = Math.max(0, Math.min(180, Number(e.target.value || 0)));
+                  onChange('flowMcpPauseMaxSec', Math.max(settings.flowMcpPauseMinSec, nextMax));
+                }}
+                className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+              />
+            </div>
+
+            <label className="flex cursor-pointer items-center gap-2 text-[11px] font-medium text-slate-700 sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={settings.flowMcpBatchImages}
+                onChange={(e) => onChange('flowMcpBatchImages', e.target.checked)}
+                className="size-3.5 rounded border-slate-300 accent-indigo-600"
+              />
+              <span>顺跑关键帧合并批量出图（Flow Agent 模式，提速 3–5×）</span>
+            </label>
+
+            <p className="text-[10px] leading-4 text-indigo-900/80 sm:col-span-2">
+              Flow MCP 默认随机冷却 25–70 秒，调至 5–15 秒可兼顾提速与防风控。保存后会自动同步至运行中的 Flow MCP（若旧进程尚未加载新版本，重载一次 <code className="rounded bg-white px-1">flow</code> MCP 即可生效）。
+            </p>
+          </div>
+        ) : null}
+
         {settings.gflowTransport === 'flow-mcp' ? (
           <>
             <div className="grid gap-1 sm:col-span-2">

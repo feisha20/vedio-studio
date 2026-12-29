@@ -76,6 +76,7 @@ export interface FlowMcpJobView {
   files?: string[];
   note?: string;
   error?: string;
+  failed_scenes?: number[];
 }
 
 interface FlowMcpStatusPayload {
@@ -962,6 +963,276 @@ function assetTitleFromSource(src: string): string {
   return trimmed;
 }
 
+export interface FlowMcpAgentBatchStartResult {
+  flowMcpJobId: string;
+  sceneStartNumber: number;
+  outputDir: string;
+}
+
+export interface FlowMcpAgentBatchPollResult {
+  flowMcpJobId: string;
+  status: 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+  progress?: string | null;
+  note?: string | null;
+  files: string[];
+  failedScenes: number[];
+  error?: string | null;
+  projectId?: string | null;
+}
+
+const pacingSyncCache = new Map<string, string>();
+
+export function matchAgentBatchFilesToScenes(
+  files: string[],
+  sceneStartNumber: number,
+  sceneCount: number
+): Map<number, string[]> {
+  const mapped = new Map<number, string[]>();
+  const startNum = Math.max(1, Math.floor(sceneStartNumber || 1));
+  for (const file of files) {
+    const base = path.basename(file);
+    const m = base.match(/^scene-0*(\d+)(?:-v\d+)?\.[^.]+$/i);
+    if (!m) continue;
+    const num = Number(m[1]);
+    if (!Number.isFinite(num)) continue;
+    const idx = num - startNum;
+    if (idx < 0 || idx >= sceneCount) continue;
+    const list = mapped.get(idx) || [];
+    list.push(file);
+    mapped.set(idx, list);
+  }
+  return mapped;
+}
+
+export async function flowMcpSetPacing(
+  config: GflowConfig,
+  minSec?: number,
+  maxSec?: number,
+  force = false
+): Promise<{ applied: boolean; minSeconds?: number; maxSeconds?: number }> {
+  const targetMin =
+    typeof minSec === 'number' && Number.isFinite(minSec)
+      ? Math.max(0, Math.min(180, Math.round(minSec)))
+      : typeof config.flowMcpPauseMinSec === 'number'
+        ? Math.max(0, Math.min(180, Math.round(config.flowMcpPauseMinSec)))
+        : 5;
+  const rawMax =
+    typeof maxSec === 'number' && Number.isFinite(maxSec)
+      ? Math.max(0, Math.min(180, Math.round(maxSec)))
+      : typeof config.flowMcpPauseMaxSec === 'number'
+        ? Math.max(0, Math.min(180, Math.round(config.flowMcpPauseMaxSec)))
+        : 15;
+  const targetMax = Math.max(targetMin, rawMax);
+
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) return { applied: false };
+
+  const sig = `${targetMin}:${targetMax}`;
+  if (!force && pacingSyncCache.get(baseUrl) === sig) {
+    return { applied: true, minSeconds: targetMin, maxSeconds: targetMax };
+  }
+
+  try {
+    const res = await callFlowMcp<{
+      min_seconds?: number;
+      max_seconds?: number;
+    }>(
+      baseUrl,
+      'pacing',
+      { min_seconds: targetMin, max_seconds: targetMax },
+      4_000
+    );
+    pacingSyncCache.set(baseUrl, sig);
+    return {
+      applied: true,
+      minSeconds:
+        typeof res.min_seconds === 'number' ? res.min_seconds : targetMin,
+      maxSeconds:
+        typeof res.max_seconds === 'number' ? res.max_seconds : targetMax,
+    };
+  } catch {
+    return { applied: false };
+  }
+}
+
+export async function flowMcpStartAgentBatch(
+  params: {
+    projectId?: string | null;
+    projectName?: string | null;
+    aspectRatio: string;
+    downloadQuality?: 'original' | 'upscaled';
+    scenes: string[];
+    references?: Array<{
+      image: string;
+      name: string;
+      kind?: 'character' | 'place' | 'object';
+    }>;
+    sceneReferences?: string[][];
+  },
+  config: GflowConfig
+): Promise<FlowMcpAgentBatchStartResult> {
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) {
+    throw new Error('未检测到运行中的 flow-mcp 服务，请先启动 flow-mcp。');
+  }
+
+  await flowMcpSetPacing(config).catch(() => undefined);
+
+  const projectFolder = toFlowMcpProjectFolder(
+    params.projectId,
+    params.projectName
+  );
+  const aspect = VALID_IMAGE_ASPECTS.has(params.aspectRatio)
+    ? params.aspectRatio
+    : '16:9';
+
+  const stagedReferences: Array<{
+    image: string;
+    name: string;
+    kind?: 'character' | 'place' | 'object';
+  }> = [];
+  for (const ref of (params.references || []).slice(0, 10)) {
+    const image = ref.image.trim();
+    if (!image) continue;
+    if (image.startsWith('asset:')) {
+      stagedReferences.push({ ...ref, image });
+    } else if (existsSync(image)) {
+      const uploaded = await uploadFileToFlowMcp(baseUrl, image);
+      stagedReferences.push({ ...ref, image: uploaded });
+    }
+  }
+
+  const knownRefNames = new Set(
+    stagedReferences.map((r) => r.name.toLowerCase())
+  );
+  const sceneRefs =
+    stagedReferences.length > 0 && params.sceneReferences
+      ? params.sceneReferences.map((list) =>
+          list.filter((name) => knownRefNames.has(name.toLowerCase()))
+        )
+      : undefined;
+
+  const res = await callFlowMcp<{
+    output_dir?: string;
+    jobs?: FlowMcpJobView[];
+  }>(
+    baseUrl,
+    'agent',
+    {
+      project: projectFolder,
+      scenes: params.scenes.map((prompt) => sanitizeFlowMcpPrompt(prompt)),
+      aspect_ratio: aspect,
+      ...(params.downloadQuality
+        ? { download_quality: params.downloadQuality }
+        : {}),
+      ...(stagedReferences.length > 0
+        ? { references: stagedReferences }
+        : {}),
+      ...(sceneRefs ? { scene_references: sceneRefs } : {}),
+    },
+    45_000
+  );
+
+  const job = res.jobs?.[0];
+  if (!job?.id) {
+    throw new Error('flow-mcp Agent 批量出图任务未返回任务 ID。');
+  }
+  const startMatch = String(job.scene || '').match(/(\d+)/);
+  const sceneStartNumber = startMatch ? Math.max(1, Number(startMatch[1])) : 1;
+  return {
+    flowMcpJobId: job.id,
+    sceneStartNumber,
+    outputDir: String(res.output_dir || ''),
+  };
+}
+
+export async function flowMcpPollAgentBatch(
+  flowMcpJobId: string,
+  config: GflowConfig
+): Promise<FlowMcpAgentBatchPollResult> {
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) {
+    return {
+      flowMcpJobId,
+      status: 'failed',
+      files: [],
+      failedScenes: [],
+      error: 'flow-mcp 服务已离线，请确认其仍在运行。',
+    };
+  }
+
+  const data = await callFlowMcp<FlowMcpStatusPayload>(
+    baseUrl,
+    'status',
+    { detailed: false },
+    10_000
+  );
+  const job = (data.jobs || []).find((j) => j.id === flowMcpJobId);
+  if (!job) {
+    return {
+      flowMcpJobId,
+      status: 'failed',
+      files: [],
+      failedScenes: [],
+      error: 'flow-mcp 批量任务记录已丢失（服务可能重启过），请检查 Flow 项目后重试。',
+    };
+  }
+
+  if (job.status === 'queued') {
+    return {
+      flowMcpJobId,
+      status: 'pending',
+      progress: job.progress || '已在 flow-mcp 队列等待批量出图…',
+      note: job.note || null,
+      files: [],
+      failedScenes: [],
+    };
+  }
+  if (job.status === 'running') {
+    return {
+      flowMcpJobId,
+      status: 'running',
+      progress: job.progress || 'Flow Agent 正在并行渲染关键帧…',
+      note: job.note || null,
+      files: [],
+      failedScenes: [],
+    };
+  }
+  if (job.status === 'cancelled') {
+    return {
+      flowMcpJobId,
+      status: 'cancelled',
+      progress: '任务已取消',
+      note: job.note || null,
+      files: [],
+      failedScenes: [],
+    };
+  }
+  if (job.status === 'failed') {
+    const rawError = job.error || job.note || 'flow-mcp 批量出图失败';
+    return {
+      flowMcpJobId,
+      status: 'failed',
+      progress: job.progress || null,
+      note: job.note || null,
+      files: Array.isArray(job.files) ? job.files.filter(Boolean) : [],
+      failedScenes: Array.isArray(job.failed_scenes) ? job.failed_scenes : [],
+      error: formatFlowMcpFailureMessage(rawError),
+      projectId: extractFlowProjectIdFromUrl(data.flow?.url) || null,
+    };
+  }
+
+  return {
+    flowMcpJobId,
+    status: 'completed',
+    progress: job.progress || '批量出图完成',
+    note: job.note || null,
+    files: Array.isArray(job.files) ? job.files.filter(Boolean) : [],
+    failedScenes: Array.isArray(job.failed_scenes) ? job.failed_scenes : [],
+    projectId: extractFlowProjectIdFromUrl(data.flow?.url) || null,
+  };
+}
+
 export async function flowMcpStartJob(
   payload: GflowJobPayload,
   config: GflowConfig
@@ -973,6 +1244,8 @@ export async function flowMcpStartJob(
   if (!baseUrl) {
     throw new Error('未检测到运行中的 flow-mcp 服务，请先启动 flow-mcp。');
   }
+
+  await flowMcpSetPacing(config).catch(() => undefined);
 
   const projectFolder = toFlowMcpProjectFolder(
     payload.req.projectId,
