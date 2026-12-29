@@ -7,6 +7,7 @@ import test from 'node:test';
 
 import {
   cancelComfyPrompt,
+  COMFY_STUDIO_CLIENT_ID,
   downloadComfyOutput,
   injectComfyWorkflowInputs,
   isMiniMaxH3Workflow,
@@ -18,10 +19,13 @@ import {
   uploadImageToComfy,
 } from '../lib/comfyui/client';
 import {
+  buildComfyNodeProgressMap,
   buildNodeLabelMapFromWorkflows,
   createInitialComfySnapshot,
+  filterComfySnapshotForCanvas,
   mapComfyNodeClassToChineseLabel,
   parseComfyWsMessage,
+  type PromptExecState,
 } from '../lib/comfyui/monitor';
 import {
   summarizeComfyWorkflow,
@@ -139,6 +143,7 @@ test('ComfyUI HTTP client completes full test -> upload -> submit -> poll -> dow
   let canceledDeleted: string[] = [];
   let interrupted = false;
   let pollCount = 0;
+  let submittedClientId: string | null = null;
 
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
@@ -177,8 +182,16 @@ test('ComfyUI HTTP client completes full test -> upload -> submit -> poll -> dow
       return;
     }
     if (req.method === 'POST' && url.pathname === '/prompt') {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ prompt_id: 'pid-123', node_errors: {} }));
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+          client_id?: string;
+        };
+        submittedClientId = body.client_id ?? null;
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ prompt_id: 'pid-123', node_errors: {} }));
+      });
       return;
     }
     if (req.method === 'GET' && url.pathname === '/history/pid-123') {
@@ -249,6 +262,7 @@ test('ComfyUI HTTP client completes full test -> upload -> submit -> poll -> dow
 
     const { promptId } = await submitComfyPrompt(baseUrl, 'secret-tok', SAMPLE_MINIMAX_H3_API_WF);
     assert.equal(promptId, 'pid-123');
+    assert.equal(submittedClientId, COMFY_STUDIO_CLIENT_ID);
 
     const poll1 = await pollComfyPrompt(baseUrl, 'secret-tok', promptId);
     assert.equal(poll1.status, 'running');
@@ -507,4 +521,88 @@ test('ComfyUI monitor parsers handle crystools, queue status, executing labels, 
   };
   assert.equal(snap.executingLabel, '保存视频');
   assert.equal(snap.stepPercent, 50);
+});
+
+test('ComfyUI multi-node progress map isolates prompt_ids, queue positions, and canvas scopes', () => {
+  const nowMs = Date.now();
+  const promptExecState = new Map<string, PromptExecState>([
+    [
+      'pid-a',
+      {
+        executingNodeId: '17',
+        executingLabel: '采样渲染',
+        stepValue: 5,
+        stepMax: 8,
+        stepPercent: 63,
+        updatedAt: new Date(nowMs).toISOString(),
+      },
+    ],
+  ]);
+
+  const mapped = buildComfyNodeProgressMap({
+    bindings: [
+      {
+        promptId: 'pid-a',
+        canvasId: 'canvas-1',
+        nodeId: 'node-a',
+        nodeTitle: '分镜1',
+        baseUrl: 'http://127.0.0.1:8188',
+        registeredAt: nowMs - 20_000,
+      },
+      {
+        promptId: 'pid-b',
+        canvasId: 'canvas-1',
+        nodeId: 'node-b',
+        nodeTitle: '分镜2',
+        baseUrl: 'http://127.0.0.1:8188',
+        registeredAt: nowMs - 15_000,
+      },
+      {
+        promptId: 'pid-c',
+        canvasId: 'canvas-2',
+        nodeId: 'node-c',
+        nodeTitle: '另一画布镜头',
+        baseUrl: 'http://127.0.0.1:8188',
+        registeredAt: nowMs - 12_000,
+      },
+    ],
+    queueRunningIds: ['pid-a'],
+    queuePendingIds: ['pid-b', 'pid-c', 'pid-external'],
+    activePromptId: 'pid-a',
+    promptExecState,
+    nowMs,
+  });
+
+  assert.equal(mapped.activePromptId, 'pid-a');
+  assert.equal(mapped.activeNodeId, 'node-a');
+  assert.equal(mapped.activeNodeTitle, '分镜1');
+  assert.equal(mapped.nodeProgress['node-a']?.state, 'running');
+  assert.equal(mapped.nodeProgress['node-a']?.executingLabel, '采样渲染');
+  assert.equal(mapped.nodeProgress['node-a']?.stepValue, 5);
+  assert.equal(mapped.nodeProgress['node-a']?.stepMax, 8);
+  assert.equal(mapped.nodeProgress['node-a']?.stepPercent, 63);
+  assert.equal(mapped.nodeProgress['node-b']?.state, 'queued');
+  assert.equal(mapped.nodeProgress['node-b']?.queuePosition, 1);
+  assert.equal(mapped.nodeProgress['node-b']?.queueTotal, 4);
+  assert.equal(mapped.nodeProgress['node-c']?.state, 'queued');
+  assert.equal(mapped.nodeProgress['node-c']?.queuePosition, 2);
+
+  const fullSnap = {
+    ...createInitialComfySnapshot('http://127.0.0.1:8188'),
+    connected: true,
+    queueRemaining: 4,
+    activePromptId: mapped.activePromptId,
+    activeNodeId: mapped.activeNodeId,
+    activeNodeTitle: mapped.activeNodeTitle,
+    nodeProgress: mapped.nodeProgress,
+  };
+
+  const c1 = filterComfySnapshotForCanvas(fullSnap, 'canvas-1');
+  assert.deepEqual(Object.keys(c1.nodeProgress).sort(), ['node-a', 'node-b']);
+  assert.equal(c1.activeNodeTitle, '分镜1');
+
+  const c2 = filterComfySnapshotForCanvas(fullSnap, 'canvas-2');
+  assert.deepEqual(Object.keys(c2.nodeProgress), ['node-c']);
+  assert.equal(c2.activeNodeId, null);
+  assert.equal(c2.activeNodeTitle, '其他画布 · 分镜1');
 });

@@ -21,6 +21,10 @@ import {
   submitComfyPrompt,
   uploadImageToComfy,
 } from '@/lib/comfyui/client';
+import {
+  registerComfyPromptTask,
+  unregisterComfyPromptTask,
+} from '@/lib/comfyui/monitor';
 import { readComfyWorkflow } from '@/lib/comfyui/workflow-store';
 import {
   createCyberbaraGeneration,
@@ -1383,6 +1387,15 @@ export async function executeLocalCanvasNode({
         injected
       );
 
+      registerComfyPromptTask({
+        baseUrl,
+        authToken: settings.comfyuiAuthToken,
+        promptId,
+        canvasId,
+        nodeId,
+        nodeTitle: videoNode.title || '视频节点',
+      });
+
       const updatedRun = await updateLocalCanvasRun({
         canvasId,
         runId: run.id,
@@ -1565,6 +1578,7 @@ export async function queryLocalCanvasNodeRun({
       );
 
       if (polled.status === 'failed') {
+        unregisterComfyPromptTask(promptId);
         const finishedAt = nowIso();
         const nextRun = await updateLocalCanvasRun({
           canvasId,
@@ -1634,6 +1648,7 @@ export async function queryLocalCanvasNodeRun({
         localPath: saved.absPath,
       });
       const completedAt = nowIso();
+      unregisterComfyPromptTask(promptId);
       const nextRun = await updateLocalCanvasRun({
         canvasId,
         runId: run.id,
@@ -1669,6 +1684,7 @@ export async function queryLocalCanvasNodeRun({
         revision: updatedCanvas?.revision ?? null,
       };
     } catch (err) {
+      unregisterComfyPromptTask(promptId);
       const msg = err instanceof Error ? err.message : String(err);
       const finishedAt = nowIso();
       const nextRun = await updateLocalCanvasRun({
@@ -2471,6 +2487,7 @@ export async function cancelLocalCanvasNodeRun({
         () => undefined
       );
     }
+    unregisterComfyPromptTask(promptId);
   } else if (run.aiTaskId?.startsWith('char-')) {
     cancelCharacterAsyncTask(run.aiTaskId);
   } else if (run.provider === 'gflow' && run.aiTaskId) {

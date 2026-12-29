@@ -45,6 +45,10 @@ import { toast } from 'sonner';
 
 import { StudioAiPanel } from '@/components/studio/studio-ai-panel';
 import { StudioComfyHud } from '@/components/studio/studio-comfy-hud';
+import type {
+  ComfyHardwareSnapshot,
+  ComfyNodeProgress,
+} from '@/lib/comfyui/monitor';
 import { StudioInspector } from '@/components/studio/studio-inspector';
 import {
   StudioQueuePanel,
@@ -253,7 +257,20 @@ function StudioWorkspaceInner({
     initialCanvas.graph.nodes[0]?.id || null
   );
   const [executingNodeIds, setExecutingNodeIds] = useState<Record<string, boolean>>({});
+  const [comfyNodeProgress, setComfyNodeProgress] = useState<
+    Record<string, ComfyNodeProgress>
+  >({});
+  const comfyNodeProgressSigRef = useRef<string>('{}');
   const [repairingNodeId, setRepairingNodeId] = useState<string | null>(null);
+
+  const handleComfySnapshot = useCallback((snap: ComfyHardwareSnapshot | null) => {
+    const next = snap?.nodeProgress ?? {};
+    const sig = JSON.stringify(next);
+    if (sig !== comfyNodeProgressSigRef.current) {
+      comfyNodeProgressSigRef.current = sig;
+      setComfyNodeProgress(next);
+    }
+  }, []);
   const [lightboxMedia, setLightboxMedia] = useState<{
     url: string;
     kind: 'image' | 'video';
@@ -2371,6 +2388,7 @@ function StudioWorkspaceInner({
           nodeData: normalizeCanvasNodeData(n.type, n.data),
           isExecuting: Boolean(executingNodeIds[n.id]),
           isHighlighted: Boolean(highlightedNodeIds[n.id]),
+          comfyProgress: comfyNodeProgress[n.id] ?? null,
           onRunNode: (id: string) => void handleRunNode(id),
           onCancelNode: (id: string) => void handleCancelNode(id),
           onGenerateTurnaround: handleGenerateCharacterTurnaround,
@@ -2379,6 +2397,7 @@ function StudioWorkspaceInner({
       }))
     );
   }, [
+    comfyNodeProgress,
     executingNodeIds,
     handleCancelNode,
     handleGenerateCharacterTurnaround,
@@ -2773,7 +2792,9 @@ function StudioWorkspaceInner({
 
           <StudioComfyHud
             enabled={videoEngine === 'comfyui' || hasComfyVideoNode}
+            canvasId={initialCanvas.id}
             reconnectKey={comfyMonitorReconnectKey}
+            onSnapshotChange={handleComfySnapshot}
           />
 
           <StudioQueuePanel

@@ -60,6 +60,8 @@ export interface InjectComfyWorkflowParams {
 
 const TEXT_INPUT_KEYS = ['text', 'prompt', 'positive_prompt', 'string', 'value'];
 
+export const COMFY_STUDIO_CLIENT_ID = 'vedio-studio-comfy-client';
+
 const ASPECT_RATIO_LABEL_MAP: Record<string, string> = {
   '16:9': '16:9 (Widescreen)',
   '9:16': '9:16 (Vertical)',
@@ -550,7 +552,6 @@ export async function submitComfyPrompt(
   workflowGraph: ComfyApiWorkflow
 ): Promise<{ promptId: string }> {
   const cleanBase = trimBaseUrl(baseUrl);
-  const clientId = `vedio-studio-${randomUUID().slice(0, 8)}`;
 
   const res = await fetch(`${cleanBase}/prompt`, {
     method: 'POST',
@@ -560,7 +561,7 @@ export async function submitComfyPrompt(
     },
     body: JSON.stringify({
       prompt: workflowGraph,
-      client_id: clientId,
+      client_id: COMFY_STUDIO_CLIENT_ID,
     }),
     signal: AbortSignal.timeout(25_000),
   });

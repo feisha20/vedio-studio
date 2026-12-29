@@ -6,6 +6,7 @@ import {
   AlertCircle,
   AudioLines,
   CheckCircle2,
+  Clock,
   FileText,
   Image as ImageIcon,
   LayoutGrid,
@@ -23,6 +24,7 @@ import {
   NODE_TYPE_META,
   noteHtmlToText,
 } from '@/components/studio/studio-helpers';
+import type { ComfyNodeProgress } from '@/lib/comfyui/monitor';
 import type { CanvasNodeData, CanvasNodeType } from '@/shared/lib/canvas/types';
 import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 
@@ -30,6 +32,7 @@ export interface StudioNodeRuntimeData extends Record<string, unknown> {
   nodeData: CanvasNodeData;
   isExecuting: boolean;
   isHighlighted?: boolean;
+  comfyProgress?: ComfyNodeProgress | null;
   onRunNode: (nodeId: string) => void;
   onCancelNode: (nodeId: string) => void;
   onGenerateTurnaround?: (nodeId: string) => void;
@@ -78,6 +81,12 @@ export const StudioNodeCard = memo(function StudioNodeCard({
   const isError = nodeData.status === 'error';
   const isSuccess = nodeData.status === 'success';
   const canRun = nodeData.nodeType !== 'note';
+  const activeComfyProgress = isRunning ? (runtime.comfyProgress ?? null) : null;
+  const showComfyPendingSubmit =
+    isRunning &&
+    nodeData.nodeType === 'video' &&
+    nodeData.model === 'comfyui-video' &&
+    !activeComfyProgress;
 
   return (
     <div
@@ -115,10 +124,24 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 
         <div className="flex shrink-0 items-center gap-1">
           {isRunning ? (
-            <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
-              <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
-              运行中
-            </span>
+            activeComfyProgress?.state === 'running' ? (
+              <span className="inline-flex items-center gap-1 rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 tabular-nums">
+                <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                {activeComfyProgress.stepPercent != null
+                  ? `${activeComfyProgress.stepPercent}%`
+                  : '渲染中'}
+              </span>
+            ) : activeComfyProgress?.state === 'queued' ? (
+              <span className="inline-flex items-center gap-1 rounded border border-amber-200/70 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 tabular-nums">
+                <Clock className="size-2.5" aria-hidden="true" />
+                排队 #{activeComfyProgress.queuePosition ?? 1}
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                运行中
+              </span>
+            )
           ) : isError ? (
             <span className="inline-flex items-center gap-0.5 rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-medium text-red-700">
               <AlertCircle className="size-2.5" aria-hidden="true" />
@@ -393,6 +416,68 @@ export const StudioNodeCard = memo(function StudioNodeCard({
             </p>
           </div>
         )}
+
+        {nodeData.nodeType === 'video' && activeComfyProgress?.state === 'running' ? (
+          <div className="mt-1.5 rounded-lg border border-sky-200/80 bg-sky-50/75 px-2 py-1.5">
+            <div className="flex items-center justify-between gap-1.5 text-[10px]">
+              <span className="flex min-w-0 items-center gap-1 font-medium text-slate-800">
+                <LoaderCircle
+                  className="size-2.5 shrink-0 animate-spin text-sky-600"
+                  aria-hidden="true"
+                />
+                <span className="truncate">
+                  {activeComfyProgress.executingLabel || 'GPU 渲染中'}
+                </span>
+              </span>
+              <span className="shrink-0 font-semibold text-sky-700 tabular-nums">
+                {activeComfyProgress.stepMax && activeComfyProgress.stepValue != null
+                  ? `${activeComfyProgress.stepValue}/${activeComfyProgress.stepMax} 步 · ${activeComfyProgress.stepPercent ?? 0}%`
+                  : '处理中…'}
+              </span>
+            </div>
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-sky-100">
+              {activeComfyProgress.stepPercent != null ? (
+                <div
+                  className="h-full rounded-full bg-sky-500 transition-all duration-300"
+                  style={{ width: `${activeComfyProgress.stepPercent}%` }}
+                />
+              ) : (
+                <div className="h-full w-2/5 animate-pulse rounded-full bg-sky-400/80" />
+              )}
+            </div>
+          </div>
+        ) : nodeData.nodeType === 'video' && activeComfyProgress?.state === 'queued' ? (
+          <div className="mt-1.5 rounded-lg border border-amber-200/80 bg-amber-50/80 px-2 py-1.5">
+            <div className="flex items-center justify-between gap-1.5 text-[10px]">
+              <span className="flex min-w-0 items-center gap-1 font-medium text-amber-800">
+                <Clock
+                  className="size-2.5 shrink-0 text-amber-600"
+                  aria-hidden="true"
+                />
+                <span className="truncate">排队等待 GPU</span>
+              </span>
+              <span className="shrink-0 font-semibold text-amber-800 tabular-nums">
+                队列第 {activeComfyProgress.queuePosition ?? 1} 位
+                {activeComfyProgress.queueTotal > 1
+                  ? ` / 共 ${activeComfyProgress.queueTotal}`
+                  : ''}
+              </span>
+            </div>
+            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-amber-200/70">
+              <div className="h-full w-1/6 rounded-full bg-amber-400/80" />
+            </div>
+          </div>
+        ) : showComfyPendingSubmit ? (
+          <div className="mt-1.5 rounded-lg border border-indigo-200/70 bg-indigo-50/60 px-2 py-1.5">
+            <div className="flex items-center gap-1 text-[10px] font-medium text-indigo-700">
+              <LoaderCircle className="size-2.5 shrink-0 animate-spin" aria-hidden="true" />
+              <span>正在提交至 ComfyUI…</span>
+            </div>
+            <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-indigo-100">
+              <div className="h-full w-1/3 animate-pulse rounded-full bg-indigo-400/75" />
+            </div>
+          </div>
+        ) : null}
 
         {isError && nodeData.errorMessage ? (
           <p className="mt-1.5 line-clamp-2 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-[10px] leading-tight text-red-700">

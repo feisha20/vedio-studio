@@ -430,3 +430,58 @@ export async function updateLocalCanvasRun({
     return run;
   });
 }
+
+export async function listActiveComfyRunsForCanvas(canvasId: string): Promise<
+  Array<{
+    promptId: string;
+    canvasId: string;
+    nodeId: string;
+    nodeTitle: string;
+    baseUrl: string;
+  }>
+> {
+  const db = await readDb();
+  const canvas = db.canvases.find((c) => c.id === canvasId) || null;
+  const titleMap = new Map<string, string>();
+  if (canvas?.graph?.nodes) {
+    for (const node of canvas.graph.nodes) {
+      const title =
+        node.data && typeof node.data.title === 'string' && node.data.title.trim()
+          ? node.data.title.trim()
+          : '视频节点';
+      titleMap.set(node.id, title);
+    }
+  }
+
+  const out: Array<{
+    promptId: string;
+    canvasId: string;
+    nodeId: string;
+    nodeTitle: string;
+    baseUrl: string;
+  }> = [];
+  for (const r of db.runs) {
+    if (
+      r.canvasId === canvasId &&
+      r.provider === 'comfyui' &&
+      (r.status === 'running' || r.status === 'pending') &&
+      typeof r.aiTaskId === 'string' &&
+      r.aiTaskId.startsWith('comfyui:')
+    ) {
+      const promptId = r.aiTaskId.slice('comfyui:'.length).trim();
+      if (!promptId) continue;
+      const baseUrl =
+        typeof r.responsePayload?.comfyuiBaseUrl === 'string'
+          ? r.responsePayload.comfyuiBaseUrl.trim()
+          : '';
+      out.push({
+        promptId,
+        canvasId,
+        nodeId: r.nodeId,
+        nodeTitle: titleMap.get(r.nodeId) || '视频节点',
+        baseUrl,
+      });
+    }
+  }
+  return out;
+}

@@ -1,9 +1,42 @@
-import { randomUUID } from 'node:crypto';
-
+import { COMFY_STUDIO_CLIENT_ID } from '@/lib/comfyui/client';
 import {
   readComfyWorkflow,
   type ComfyApiWorkflow,
 } from '@/lib/comfyui/workflow-store';
+
+export interface ComfyNodeProgress {
+  nodeId: string;
+  canvasId: string;
+  nodeTitle: string;
+  promptId: string;
+  state: 'queued' | 'running';
+  queuePosition: number | null;
+  queueTotal: number;
+  executingNodeId: string | null;
+  executingLabel: string | null;
+  stepValue: number | null;
+  stepMax: number | null;
+  stepPercent: number | null;
+  updatedAt: string;
+}
+
+export interface ComfyPromptBinding {
+  promptId: string;
+  canvasId: string;
+  nodeId: string;
+  nodeTitle: string;
+  baseUrl: string;
+  registeredAt: number;
+}
+
+export interface PromptExecState {
+  executingNodeId: string | null;
+  executingLabel: string | null;
+  stepValue: number | null;
+  stepMax: number | null;
+  stepPercent: number | null;
+  updatedAt: string;
+}
 
 export interface ComfyHardwareSnapshot {
   connected: boolean;
@@ -26,6 +59,10 @@ export interface ComfyHardwareSnapshot {
   stepValue: number | null;
   stepMax: number | null;
   stepPercent: number | null;
+  activePromptId: string | null;
+  activeNodeId: string | null;
+  activeNodeTitle: string | null;
+  nodeProgress: Record<string, ComfyNodeProgress>;
   updatedAt: string;
   error: string | null;
 }
@@ -110,8 +147,152 @@ export function createInitialComfySnapshot(
     stepValue: null,
     stepMax: null,
     stepPercent: null,
+    activePromptId: null,
+    activeNodeId: null,
+    activeNodeTitle: null,
+    nodeProgress: {},
     updatedAt: new Date().toISOString(),
     error: null,
+  };
+}
+
+export function buildComfyNodeProgressMap(params: {
+  bindings: ComfyPromptBinding[];
+  queueRunningIds: string[];
+  queuePendingIds: string[];
+  activePromptId: string | null;
+  promptExecState: Map<string, PromptExecState>;
+  nowMs?: number;
+}): {
+  nodeProgress: Record<string, ComfyNodeProgress>;
+  activePromptId: string | null;
+  activeNodeId: string | null;
+  activeNodeTitle: string | null;
+} {
+  const {
+    bindings,
+    queueRunningIds,
+    queuePendingIds,
+    activePromptId,
+    promptExecState,
+  } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const queueTotal = queueRunningIds.length + queuePendingIds.length;
+  const runningSet = new Set(queueRunningIds);
+
+  // Deduplicate bindings by nodeId keeping the most recently registered one
+  const latestByNodeId = new Map<string, ComfyPromptBinding>();
+  const bindingByPromptId = new Map<string, ComfyPromptBinding>();
+  for (const b of bindings) {
+    bindingByPromptId.set(b.promptId, b);
+    const existing = latestByNodeId.get(b.nodeId);
+    if (!existing || b.registeredAt >= existing.registeredAt) {
+      latestByNodeId.set(b.nodeId, b);
+    }
+  }
+
+  const nodeProgress: Record<string, ComfyNodeProgress> = {};
+  for (const b of latestByNodeId.values()) {
+    const isRunning = runningSet.has(b.promptId) || b.promptId === activePromptId;
+    if (isRunning) {
+      const exec = promptExecState.get(b.promptId);
+      nodeProgress[b.nodeId] = {
+        nodeId: b.nodeId,
+        canvasId: b.canvasId,
+        nodeTitle: b.nodeTitle,
+        promptId: b.promptId,
+        state: 'running',
+        queuePosition: null,
+        queueTotal,
+        executingNodeId: exec?.executingNodeId ?? null,
+        executingLabel: exec?.executingLabel ?? '准备渲染',
+        stepValue: exec?.stepValue ?? null,
+        stepMax: exec?.stepMax ?? null,
+        stepPercent: exec?.stepPercent ?? null,
+        updatedAt: exec?.updatedAt ?? nowIso,
+      };
+      continue;
+    }
+
+    const pendingIdx = queuePendingIds.indexOf(b.promptId);
+    if (pendingIdx >= 0) {
+      nodeProgress[b.nodeId] = {
+        nodeId: b.nodeId,
+        canvasId: b.canvasId,
+        nodeTitle: b.nodeTitle,
+        promptId: b.promptId,
+        state: 'queued',
+        queuePosition: pendingIdx + 1,
+        queueTotal,
+        executingNodeId: null,
+        executingLabel: null,
+        stepValue: null,
+        stepMax: null,
+        stepPercent: null,
+        updatedAt: nowIso,
+      };
+      continue;
+    }
+
+    if (nowMs - b.registeredAt < 8_000) {
+      const queueEmpty = queueTotal === 0;
+      nodeProgress[b.nodeId] = {
+        nodeId: b.nodeId,
+        canvasId: b.canvasId,
+        nodeTitle: b.nodeTitle,
+        promptId: b.promptId,
+        state: queueEmpty ? 'running' : 'queued',
+        queuePosition: queueEmpty ? null : queuePendingIds.length + 1,
+        queueTotal: Math.max(queueTotal, 1),
+        executingNodeId: null,
+        executingLabel: queueEmpty ? '准备渲染' : null,
+        stepValue: null,
+        stepMax: null,
+        stepPercent: null,
+        updatedAt: nowIso,
+      };
+    }
+  }
+
+  const activePromptIdResolved = activePromptId || queueRunningIds[0] || null;
+  const activeBinding = activePromptIdResolved
+    ? bindingByPromptId.get(activePromptIdResolved) || null
+    : null;
+
+  return {
+    nodeProgress,
+    activePromptId: activePromptIdResolved,
+    activeNodeId: activeBinding?.nodeId ?? null,
+    activeNodeTitle: activeBinding?.nodeTitle ?? null,
+  };
+}
+
+export function filterComfySnapshotForCanvas(
+  snapshot: ComfyHardwareSnapshot,
+  canvasId?: string | null
+): ComfyHardwareSnapshot {
+  const cleanCanvasId = String(canvasId || '').trim();
+  if (!cleanCanvasId) {
+    return snapshot;
+  }
+  const filtered: Record<string, ComfyNodeProgress> = {};
+  for (const [nodeId, entry] of Object.entries(snapshot.nodeProgress || {})) {
+    if (entry.canvasId === cleanCanvasId) {
+      filtered[nodeId] = entry;
+    }
+  }
+  const activeOnOtherCanvas =
+    Boolean(snapshot.activeNodeTitle) &&
+    !(snapshot.activeNodeId && Object.prototype.hasOwnProperty.call(filtered, snapshot.activeNodeId));
+
+  return {
+    ...snapshot,
+    nodeProgress: filtered,
+    activeNodeId: activeOnOtherCanvas ? null : snapshot.activeNodeId,
+    activeNodeTitle: activeOnOtherCanvas
+      ? `其他画布 · ${snapshot.activeNodeTitle}`
+      : snapshot.activeNodeTitle,
   };
 }
 
@@ -276,6 +457,22 @@ export function parseComfyWsMessage(
     }
   }
 
+  if (
+    type === 'execution_success' ||
+    type === 'execution_error' ||
+    type === 'execution_interrupted'
+  ) {
+    return {
+      connected: true,
+      executingNodeId: null,
+      executingLabel: null,
+      stepValue: null,
+      stepMax: null,
+      stepPercent: null,
+      updatedAt: now,
+    };
+  }
+
   return null;
 }
 
@@ -288,6 +485,11 @@ interface MonitorHub {
   snapshot: ComfyHardwareSnapshot;
   listeners: Set<MonitorListener>;
   nodeLabelMap: Record<string, string>;
+  queueRunningPromptIds: string[];
+  queuePendingPromptIds: string[];
+  activePromptId: string | null;
+  promptExecState: Map<string, PromptExecState>;
+  queuePollInFlight: boolean;
   ws: WebSocket | null;
   lastCrystoolsAt: number;
   lastEmitAt: number;
@@ -298,8 +500,11 @@ interface MonitorHub {
   disposed: boolean;
 }
 
+const PROMPT_BINDING_TTL_MS = 6 * 60 * 60 * 1000;
+
 const globalForComfyMonitor = globalThis as typeof globalThis & {
   __vedioStudioComfyMonitorHubs?: Map<string, MonitorHub>;
+  __vedioStudioComfyPromptRegistry?: Map<string, ComfyPromptBinding>;
 };
 
 function getHubMap(): Map<string, MonitorHub> {
@@ -309,6 +514,74 @@ function getHubMap(): Map<string, MonitorHub> {
   return globalForComfyMonitor.__vedioStudioComfyMonitorHubs;
 }
 
+function getPromptRegistry(): Map<string, ComfyPromptBinding> {
+  if (!globalForComfyMonitor.__vedioStudioComfyPromptRegistry) {
+    globalForComfyMonitor.__vedioStudioComfyPromptRegistry = new Map();
+  }
+  return globalForComfyMonitor.__vedioStudioComfyPromptRegistry;
+}
+
+function normalizeBaseUrl(rawBaseUrl: string): string {
+  return String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+}
+
+function pruneStaleBindings(nowMs = Date.now()) {
+  const reg = getPromptRegistry();
+  for (const [pid, binding] of reg.entries()) {
+    if (nowMs - binding.registeredAt > PROMPT_BINDING_TTL_MS) {
+      reg.delete(pid);
+    }
+  }
+}
+
+function getBindingsForBase(baseUrl: string): ComfyPromptBinding[] {
+  pruneStaleBindings();
+  const clean = normalizeBaseUrl(baseUrl);
+  const out: ComfyPromptBinding[] = [];
+  for (const binding of getPromptRegistry().values()) {
+    if (binding.baseUrl === clean) {
+      out.push(binding);
+    }
+  }
+  return out;
+}
+
+function hasBindingsForBase(baseUrl: string): boolean {
+  const clean = normalizeBaseUrl(baseUrl);
+  for (const binding of getPromptRegistry().values()) {
+    if (binding.baseUrl === clean) return true;
+  }
+  return false;
+}
+
+function recomputeNodeProgress(hub: MonitorHub) {
+  const result = buildComfyNodeProgressMap({
+    bindings: getBindingsForBase(hub.baseUrl),
+    queueRunningIds: hub.queueRunningPromptIds,
+    queuePendingIds: hub.queuePendingPromptIds,
+    activePromptId: hub.activePromptId,
+    promptExecState: hub.promptExecState,
+  });
+  hub.snapshot = {
+    ...hub.snapshot,
+    activePromptId: result.activePromptId,
+    activeNodeId: result.activeNodeId,
+    activeNodeTitle: result.activeNodeTitle,
+    nodeProgress: result.nodeProgress,
+  };
+}
+
+function cloneSnapshot(snap: ComfyHardwareSnapshot): ComfyHardwareSnapshot {
+  const nextProgress: Record<string, ComfyNodeProgress> = {};
+  for (const [k, v] of Object.entries(snap.nodeProgress || {})) {
+    nextProgress[k] = { ...v };
+  }
+  return {
+    ...snap,
+    nodeProgress: nextProgress,
+  };
+}
+
 function broadcast(hub: MonitorHub, immediate = false) {
   const sendNow = () => {
     hub.lastEmitAt = Date.now();
@@ -316,7 +589,7 @@ function broadcast(hub: MonitorHub, immediate = false) {
       clearTimeout(hub.emitTimer);
       hub.emitTimer = null;
     }
-    const copy = { ...hub.snapshot };
+    const copy = cloneSnapshot(hub.snapshot);
     for (const listener of hub.listeners) {
       try {
         listener(copy);
@@ -333,6 +606,208 @@ function broadcast(hub: MonitorHub, immediate = false) {
   if (!hub.emitTimer) {
     const wait = Math.max(100, 900 - (Date.now() - hub.lastEmitAt));
     hub.emitTimer = setTimeout(sendNow, wait);
+  }
+}
+
+function extractQueuePromptIds(queueData: unknown): {
+  runningIds: string[];
+  pendingIds: string[];
+} {
+  const q = queueData as {
+    queue_running?: unknown[][];
+    queue_pending?: unknown[][];
+  } | null;
+  const runningIds = Array.isArray(q?.queue_running)
+    ? q.queue_running.map((row) => String(row?.[1] || '')).filter(Boolean)
+    : [];
+  const pendingIds = Array.isArray(q?.queue_pending)
+    ? q.queue_pending.map((row) => String(row?.[1] || '')).filter(Boolean)
+    : [];
+  return { runningIds, pendingIds };
+}
+
+function applyQueueIdsToHub(
+  hub: MonitorHub,
+  runningIds: string[],
+  pendingIds: string[]
+): boolean {
+  const prevSig = JSON.stringify({
+    r: hub.queueRunningPromptIds,
+    p: hub.queuePendingPromptIds,
+    np: hub.snapshot.nodeProgress,
+    q: hub.snapshot.queueRemaining,
+  });
+
+  hub.queueRunningPromptIds = runningIds;
+  hub.queuePendingPromptIds = pendingIds;
+  const queueRemaining = runningIds.length + pendingIds.length;
+  const aliveIds = new Set([...runningIds, ...pendingIds]);
+
+  for (const pid of hub.promptExecState.keys()) {
+    if (!aliveIds.has(pid)) {
+      hub.promptExecState.delete(pid);
+    }
+  }
+  if (hub.activePromptId && !aliveIds.has(hub.activePromptId)) {
+    hub.activePromptId = runningIds[0] || null;
+  } else if (!hub.activePromptId && runningIds.length > 0) {
+    hub.activePromptId = runningIds[0];
+  }
+
+  hub.snapshot = {
+    ...hub.snapshot,
+    queueRemaining,
+    ...(queueRemaining === 0
+      ? {
+          executingNodeId: null,
+          executingLabel: null,
+          stepValue: null,
+          stepMax: null,
+          stepPercent: null,
+        }
+      : {}),
+  };
+  recomputeNodeProgress(hub);
+
+  const nextSig = JSON.stringify({
+    r: hub.queueRunningPromptIds,
+    p: hub.queuePendingPromptIds,
+    np: hub.snapshot.nodeProgress,
+    q: hub.snapshot.queueRemaining,
+  });
+  return nextSig !== prevSig;
+}
+
+async function pollQueueOnly(hub: MonitorHub) {
+  if (hub.disposed || hub.queuePollInFlight) return;
+  hub.queuePollInFlight = true;
+  const headers: Record<string, string> = hub.authToken
+    ? { Authorization: `Bearer ${hub.authToken}` }
+    : {};
+  try {
+    const queueRes = await fetch(`${hub.baseUrl}/queue`, {
+      headers,
+      signal: AbortSignal.timeout(4_000),
+      cache: 'no-store',
+    });
+    if (!queueRes.ok) return;
+    const q = await queueRes.json().catch(() => null);
+    if (!q || hub.disposed) return;
+    const { runningIds, pendingIds } = extractQueuePromptIds(q);
+    const changed = applyQueueIdsToHub(hub, runningIds, pendingIds);
+    if (changed) {
+      hub.snapshot = {
+        ...hub.snapshot,
+        updatedAt: new Date().toISOString(),
+      };
+      broadcast(hub, true);
+    }
+  } catch {
+    // ignore transient queue poll error
+  } finally {
+    hub.queuePollInFlight = false;
+  }
+}
+
+export function registerComfyPromptTask(input: {
+  baseUrl: string;
+  authToken?: string | null;
+  promptId: string;
+  canvasId: string;
+  nodeId: string;
+  nodeTitle: string;
+}): void {
+  const promptId = String(input.promptId || '').trim();
+  const canvasId = String(input.canvasId || '').trim();
+  const nodeId = String(input.nodeId || '').trim();
+  const baseUrl = normalizeBaseUrl(input.baseUrl);
+  if (!promptId || !canvasId || !nodeId || !baseUrl) return;
+
+  pruneStaleBindings();
+  const reg = getPromptRegistry();
+  for (const [existingPid, existing] of reg.entries()) {
+    if (
+      existingPid !== promptId &&
+      existing.canvasId === canvasId &&
+      existing.nodeId === nodeId
+    ) {
+      reg.delete(existingPid);
+    }
+  }
+
+  reg.set(promptId, {
+    promptId,
+    canvasId,
+    nodeId,
+    nodeTitle: String(input.nodeTitle || '').trim() || '视频节点',
+    baseUrl,
+    registeredAt: Date.now(),
+  });
+
+  for (const hub of getHubMap().values()) {
+    if (!hub.disposed && hub.baseUrl === baseUrl) {
+      recomputeNodeProgress(hub);
+      broadcast(hub, true);
+      void pollQueueOnly(hub);
+    }
+  }
+}
+
+export function unregisterComfyPromptTask(promptId: string): void {
+  const pid = String(promptId || '').trim();
+  if (!pid) return;
+  getPromptRegistry().delete(pid);
+  for (const hub of getHubMap().values()) {
+    if (hub.disposed) continue;
+    hub.promptExecState.delete(pid);
+    if (hub.activePromptId === pid) {
+      hub.activePromptId = hub.queueRunningPromptIds.find((id) => id !== pid) || null;
+    }
+    recomputeNodeProgress(hub);
+    broadcast(hub, true);
+    void pollQueueOnly(hub);
+  }
+}
+
+export function hydrateComfyPromptTasks(
+  tasks: Array<{
+    promptId: string;
+    canvasId: string;
+    nodeId: string;
+    nodeTitle: string;
+    baseUrl: string;
+  }>
+): void {
+  if (!Array.isArray(tasks) || tasks.length === 0) return;
+  pruneStaleBindings();
+  const reg = getPromptRegistry();
+  const touchedBases = new Set<string>();
+  const now = Date.now();
+  for (const t of tasks) {
+    const promptId = String(t.promptId || '').trim();
+    const canvasId = String(t.canvasId || '').trim();
+    const nodeId = String(t.nodeId || '').trim();
+    const baseUrl = normalizeBaseUrl(t.baseUrl);
+    if (!promptId || !canvasId || !nodeId || !baseUrl) continue;
+    if (!reg.has(promptId)) {
+      reg.set(promptId, {
+        promptId,
+        canvasId,
+        nodeId,
+        nodeTitle: String(t.nodeTitle || '').trim() || '视频节点',
+        baseUrl,
+        registeredAt: now - 10_000, // don't show optimistic state before /queue confirms
+      });
+      touchedBases.add(baseUrl);
+    }
+  }
+  if (touchedBases.size === 0) return;
+  for (const hub of getHubMap().values()) {
+    if (!hub.disposed && touchedBases.has(hub.baseUrl)) {
+      recomputeNodeProgress(hub);
+      broadcast(hub, true);
+      void pollQueueOnly(hub);
+    }
   }
 }
 
@@ -398,15 +873,14 @@ async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
         ? Math.max(0, Math.round((vramTotalGb - vramFreeGb) * 10) / 10)
         : hub.snapshot.vramUsedGb;
 
-    let queueRemaining = hub.snapshot.queueRemaining;
     if (queueRes?.ok) {
-      const q = (await queueRes.json().catch(() => null)) as {
-        queue_running?: unknown[];
-        queue_pending?: unknown[];
-      } | null;
-      const runLen = Array.isArray(q?.queue_running) ? q.queue_running.length : 0;
-      const pendLen = Array.isArray(q?.queue_pending) ? q.queue_pending.length : 0;
-      queueRemaining = runLen + pendLen;
+      const q = await queueRes.json().catch(() => null);
+      if (q) {
+        const { runningIds, pendingIds } = extractQueuePromptIds(q);
+        applyQueueIdsToHub(hub, runningIds, pendingIds);
+      }
+    } else {
+      recomputeNodeProgress(hub);
     }
 
     const useFallback = Date.now() - hub.lastCrystoolsAt >= 5_000;
@@ -435,7 +909,6 @@ async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
                 : null,
           }
         : {}),
-      queueRemaining,
       error: null,
       updatedAt: new Date().toISOString(),
     };
@@ -469,7 +942,7 @@ function connectWs(hub: MonitorHub) {
     const parsed = new URL(hub.baseUrl);
     parsed.protocol = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
     parsed.pathname = `${parsed.pathname.replace(/\/+$/, '')}/ws`;
-    parsed.searchParams.set('clientId', `vs-mon-${randomUUID().slice(0, 8)}`);
+    parsed.searchParams.set('clientId', COMFY_STUDIO_CLIENT_ID);
     if (hub.authToken) {
       parsed.searchParams.set('token', hub.authToken);
     }
@@ -504,13 +977,95 @@ function connectWs(hub: MonitorHub) {
         type?: string;
         data?: Record<string, unknown>;
       };
-      if (msg.type === 'crystools.monitor') {
+      const type = String(msg?.type || '');
+      const data = (msg?.data || {}) as Record<string, unknown>;
+      const now = new Date().toISOString();
+
+      if (type === 'crystools.monitor') {
         hub.lastCrystoolsAt = Date.now();
       }
+
+      const prevQueueRemaining = hub.snapshot.queueRemaining;
       const patch = parseComfyWsMessage(msg, hub.snapshot, hub.nodeLabelMap);
       if (!patch) return;
       hub.snapshot = { ...hub.snapshot, ...patch };
-      const immediate = msg.type !== 'crystools.monitor';
+
+      const eventPromptId =
+        typeof data.prompt_id === 'string' && data.prompt_id.trim()
+          ? data.prompt_id.trim()
+          : '';
+      const targetPromptId =
+        eventPromptId || hub.activePromptId || hub.queueRunningPromptIds[0] || '';
+
+      if (type === 'status') {
+        if (hub.snapshot.queueRemaining === 0) {
+          hub.queueRunningPromptIds = [];
+          hub.queuePendingPromptIds = [];
+          hub.activePromptId = null;
+          hub.promptExecState.clear();
+        } else if (hub.snapshot.queueRemaining !== prevQueueRemaining) {
+          void pollQueueOnly(hub);
+        }
+      } else if (type === 'execution_start' && targetPromptId) {
+        hub.activePromptId = targetPromptId;
+        hub.promptExecState.set(targetPromptId, {
+          executingNodeId: null,
+          executingLabel: '准备渲染',
+          stepValue: null,
+          stepMax: null,
+          stepPercent: null,
+          updatedAt: now,
+        });
+        void pollQueueOnly(hub);
+      } else if (type === 'executing' && targetPromptId) {
+        const rawNode = data.node;
+        if (rawNode === null || rawNode === undefined || rawNode === '') {
+          hub.promptExecState.delete(targetPromptId);
+          if (hub.activePromptId === targetPromptId) {
+            hub.activePromptId =
+              hub.queueRunningPromptIds.find((id) => id !== targetPromptId) || null;
+          }
+          void pollQueueOnly(hub);
+        } else {
+          hub.activePromptId = targetPromptId;
+          hub.promptExecState.set(targetPromptId, {
+            executingNodeId: patch.executingNodeId ?? String(rawNode),
+            executingLabel: patch.executingLabel ?? '执行中',
+            stepValue: null,
+            stepMax: null,
+            stepPercent: null,
+            updatedAt: now,
+          });
+        }
+      } else if ((type === 'progress' || type === 'progress_state') && targetPromptId) {
+        hub.activePromptId = targetPromptId;
+        const prevExec = hub.promptExecState.get(targetPromptId);
+        hub.promptExecState.set(targetPromptId, {
+          executingNodeId: patch.executingNodeId ?? prevExec?.executingNodeId ?? null,
+          executingLabel: patch.executingLabel ?? prevExec?.executingLabel ?? '采样渲染',
+          stepValue: patch.stepValue ?? prevExec?.stepValue ?? null,
+          stepMax: patch.stepMax ?? prevExec?.stepMax ?? null,
+          stepPercent: patch.stepPercent ?? prevExec?.stepPercent ?? null,
+          updatedAt: now,
+        });
+      } else if (
+        (type === 'execution_success' ||
+          type === 'execution_error' ||
+          type === 'execution_interrupted') &&
+        targetPromptId
+      ) {
+        hub.promptExecState.delete(targetPromptId);
+        if (hub.activePromptId === targetPromptId) {
+          hub.activePromptId =
+            hub.queueRunningPromptIds.find((id) => id !== targetPromptId) || null;
+        }
+        void pollQueueOnly(hub);
+      }
+
+      if (type !== 'crystools.monitor') {
+        recomputeNodeProgress(hub);
+      }
+      const immediate = type !== 'crystools.monitor';
       broadcast(hub, immediate);
     } catch {
       // ignore non-JSON frames
@@ -575,7 +1130,7 @@ export function subscribeComfyMonitor(
   authToken: string | undefined,
   onSnapshot: MonitorListener
 ): () => void {
-  const baseUrl = String(rawBaseUrl || '').trim().replace(/\/+$/, '');
+  const baseUrl = normalizeBaseUrl(rawBaseUrl);
   const token = String(authToken || '').trim();
   if (!baseUrl) {
     onSnapshot({
@@ -596,6 +1151,11 @@ export function subscribeComfyMonitor(
       snapshot: createInitialComfySnapshot(baseUrl),
       listeners: new Set(),
       nodeLabelMap: {},
+      queueRunningPromptIds: [],
+      queuePendingPromptIds: [],
+      activePromptId: null,
+      promptExecState: new Map(),
+      queuePollInFlight: false,
       ws: null,
       lastCrystoolsAt: 0,
       lastEmitAt: 0,
@@ -612,14 +1172,18 @@ export function subscribeComfyMonitor(
     const activeHub = hub;
     hub.fallbackTimer = setInterval(() => {
       void pollSystemStats(activeHub, true);
+      if (activeHub.snapshot.queueRemaining > 0 || hasBindingsForBase(activeHub.baseUrl)) {
+        void pollQueueOnly(activeHub);
+      }
     }, 4_000);
   } else if (hub.shutdownTimer) {
     clearTimeout(hub.shutdownTimer);
     hub.shutdownTimer = null;
   }
 
+  recomputeNodeProgress(hub);
   hub.listeners.add(onSnapshot);
-  onSnapshot({ ...hub.snapshot });
+  onSnapshot(cloneSnapshot(hub.snapshot));
 
   const capturedHub = hub;
   return () => {

@@ -1,13 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronUp, Cpu, LoaderCircle, RefreshCw } from 'lucide-react';
 
 import type { ComfyHardwareSnapshot } from '@/lib/comfyui/monitor';
 
 interface StudioComfyHudProps {
   enabled: boolean;
+  canvasId?: string;
   reconnectKey?: number;
+  onSnapshotChange?: (snapshot: ComfyHardwareSnapshot | null) => void;
 }
 
 function MeterPill({
@@ -44,20 +46,34 @@ function MeterPill({
 
 export function StudioComfyHud({
   enabled,
+  canvasId,
   reconnectKey = 0,
+  onSnapshotChange,
 }: StudioComfyHudProps) {
   const [snapshot, setSnapshot] = useState<ComfyHardwareSnapshot | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [manualRetry, setManualRetry] = useState(0);
+  const onSnapshotChangeRef = useRef(onSnapshotChange);
 
   useEffect(() => {
-    if (!enabled) return;
-    const es = new EventSource('/api/comfyui/monitor');
+    onSnapshotChangeRef.current = onSnapshotChange;
+  }, [onSnapshotChange]);
+
+  useEffect(() => {
+    if (!enabled) {
+      onSnapshotChangeRef.current?.(null);
+      return;
+    }
+    const url = canvasId
+      ? `/api/comfyui/monitor?canvasId=${encodeURIComponent(canvasId)}`
+      : '/api/comfyui/monitor';
+    const es = new EventSource(url);
 
     const handleSnapshot = (ev: MessageEvent) => {
       try {
         const parsed = JSON.parse(ev.data) as ComfyHardwareSnapshot;
         setSnapshot(parsed);
+        onSnapshotChangeRef.current?.(parsed);
       } catch {
         // ignore bad frame
       }
@@ -65,9 +81,18 @@ export function StudioComfyHud({
 
     es.addEventListener('snapshot', handleSnapshot as EventListener);
     es.onerror = () => {
+      onSnapshotChangeRef.current?.(null);
       setSnapshot((prev) =>
         prev
-          ? { ...prev, connected: false, source: 'offline' }
+          ? {
+              ...prev,
+              connected: false,
+              source: 'offline',
+              activePromptId: null,
+              activeNodeId: null,
+              activeNodeTitle: null,
+              nodeProgress: {},
+            }
           : {
               connected: false,
               source: 'offline',
@@ -89,6 +114,10 @@ export function StudioComfyHud({
               stepValue: null,
               stepMax: null,
               stepPercent: null,
+              activePromptId: null,
+              activeNodeId: null,
+              activeNodeTitle: null,
+              nodeProgress: {},
               updatedAt: new Date().toISOString(),
               error: '监控通道断开，重连中…',
             }
@@ -98,8 +127,9 @@ export function StudioComfyHud({
     return () => {
       es.removeEventListener('snapshot', handleSnapshot as EventListener);
       es.close();
+      onSnapshotChangeRef.current?.(null);
     };
-  }, [enabled, reconnectKey, manualRetry]);
+  }, [enabled, canvasId, reconnectKey, manualRetry]);
 
   if (!enabled) return null;
 
@@ -246,6 +276,15 @@ export function StudioComfyHud({
               className="size-3 shrink-0 animate-spin text-sky-600"
               aria-hidden="true"
             />
+            {snapshot?.activeNodeTitle ? (
+              <span
+                title={snapshot.activeNodeTitle}
+                className="max-w-[120px] truncate font-medium text-slate-700"
+              >
+                {snapshot.activeNodeTitle}
+                <span className="mx-1 text-slate-300">·</span>
+              </span>
+            ) : null}
             <span className="whitespace-nowrap font-medium text-slate-800">
               {snapshot?.executingLabel || '渲染中'}
             </span>
