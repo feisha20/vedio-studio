@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import test from 'node:test';
 
 import {
+  appendMediaCacheBust,
   buildFlowMcpGenerateScene,
   extractFlowProjectIdFromUrl,
+  flowMcpListProjectsDetailed,
+  flowMcpOpenProject,
+  flowMcpThumbKey,
   getFlowMcpCandidateUrls,
   mapGflowImageModelToFlowMcp,
   mapGflowVideoModelToFlowMcp,
+  sanitizeFlowMcpPrompt,
+  stripCharacterBackdropClause,
   toFlowMcpProjectFolder,
 } from '../lib/gflow/flow-mcp-client';
 import { normalizeProviderSettings } from '../lib/provider-settings';
@@ -62,6 +69,7 @@ test('buildFlowMcpGenerateScene maps image, i2v, r2v, and caps cleanly', () => {
     { refPaths: ['/uploads/bg.png'] }
   );
   assert.equal(imgScene.type, 'image');
+  assert.equal(imgScene.prompt, 'wide ocean cliff 鸣人');
   assert.equal(imgScene.download_quality, 'upscaled');
   assert.equal(imgScene.model, undefined);
   assert.deepEqual(imgScene.reference_images, [
@@ -121,4 +129,156 @@ test('normalizeProviderSettings accepts flow-mcp transport and URL', () => {
   });
   assert.equal(normalized.gflowTransport, 'flow-mcp');
   assert.equal(normalized.flowMcpUrl, 'http://127.0.0.1:8788');
+});
+
+test('flowMcpThumbKey isolates Chinese character names and appendMediaCacheBust busts cache', () => {
+  const k1 = flowMcpThumbKey('刘备');
+  const k2 = flowMcpThumbKey('诸葛亮');
+  assert.match(k1, /^flowmcp_[0-9a-f]{12}$/);
+  assert.match(k2, /^flowmcp_[0-9a-f]{12}$/);
+  assert.notEqual(k1, k2);
+  assert.equal(k1, flowMcpThumbKey(' 刘备 '));
+
+  assert.equal(
+    appendMediaCacheBust('/api/media/local/characters/p/a.png', 12345),
+    '/api/media/local/characters/p/a.png?v=12345'
+  );
+  assert.equal(
+    appendMediaCacheBust('/api/media/local/a.png?foo=1', 99),
+    '/api/media/local/a.png?foo=1&v=99'
+  );
+});
+
+test('sanitizeFlowMcpPrompt strips @mentions and /commands while keeping emails and ratios', () => {
+  assert.equal(sanitizeFlowMcpPrompt(', @刘备 walking'), ', 刘备 walking');
+  assert.equal(sanitizeFlowMcpPrompt('角色：@刘备。'), '角色：刘备。');
+  assert.equal(sanitizeFlowMcpPrompt('@鸣人 and @路飞'), '鸣人 and 路飞');
+  assert.equal(sanitizeFlowMcpPrompt('@@刘备'), '刘备');
+  assert.equal(
+    sanitizeFlowMcpPrompt('contact artist@example.com'),
+    'contact artist@example.com'
+  );
+  assert.equal(sanitizeFlowMcpPrompt('/image cat'), 'image cat');
+  assert.equal(sanitizeFlowMcpPrompt('foo /video bar'), 'foo video bar');
+  assert.equal(sanitizeFlowMcpPrompt('水墨 / 宣纸 16/9 水墨/宣纸'), '水墨/宣纸 16/9 水墨/宣纸');
+});
+
+test('stripCharacterBackdropClause removes studio white-background clauses without losing appearance', () => {
+  const bilingual =
+    'Traditional Chinese ink wash painting style, Liu Bei, neat black beard；纯白干净无杂物背景，专业柔和棚拍均匀布光，人物居中，无任何风景或多余背景元素，画面中不要出现任何文字。';
+  assert.equal(
+    stripCharacterBackdropClause(bilingual),
+    'Traditional Chinese ink wash painting style, Liu Bei, neat black beard'
+  );
+
+  const chinese =
+    '水墨风诸葛亮，手持白羽扇；纯白干净无杂物背景，专业柔和棚拍均匀布光，人物居中，无任何风景或多余背景元素，画面中不要出现任何文字。';
+  assert.equal(stripCharacterBackdropClause(chinese), '水墨风诸葛亮，手持白羽扇');
+});
+
+test('flowMcpListProjectsDetailed and flowMcpOpenProject handle live routes and 404 fallback', async () => {
+  let mode: 'full' | 'legacy' = 'full';
+  const server = http.createServer((req, res) => {
+    const send = (code: number, obj: unknown) => {
+      res.writeHead(code, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(obj));
+    };
+    if (req.method === 'GET' && req.url === '/api/health') {
+      return send(200, { name: 'flow-mcp' });
+    }
+    if (req.method === 'POST' && req.url === '/api/projects') {
+      if (mode === 'legacy') return send(404, { error: 'Not found.' });
+      return send(200, [
+        {
+          id: '0d197309-e1c1-4dcf-8a95-420229e6ce13',
+          title: '三顾茅庐',
+          url: 'https://flow.google.com/project/0d197309-e1c1-4dcf-8a95-420229e6ce13',
+          active: true,
+        },
+        {
+          id: '932c808d-b625-467f-b0a3-7ccd60287049',
+          title: '鸣人大战草帽',
+          url: 'https://flow.google.com/project/932c808d-b625-467f-b0a3-7ccd60287049',
+          active: false,
+        },
+      ]);
+    }
+    if (req.method === 'POST' && req.url === '/api/open_project') {
+      if (mode === 'legacy') return send(404, { error: 'Not found.' });
+      return send(200, {
+        id: '932c808d-b625-467f-b0a3-7ccd60287049',
+        title: '鸣人大战草帽',
+        url: 'https://flow.google.com/project/932c808d-b625-467f-b0a3-7ccd60287049',
+        switched: true,
+      });
+    }
+    if (req.method === 'POST' && req.url === '/api/status') {
+      return send(200, {
+        flow: {
+          signedIn: true,
+          inProject: true,
+          url: 'https://flow.google.com/project/0d197309-e1c1-4dcf-8a95-420229e6ce13?hl=en',
+        },
+      });
+    }
+    send(404, { error: 'Not found.' });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address();
+  assert.ok(addr && typeof addr === 'object');
+  const prevToken = process.env.FLOW_MCP_TOKEN;
+  process.env.FLOW_MCP_TOKEN = 'test-token';
+  const cfg = {
+    transport: 'flow-mcp' as const,
+    mcpUrl: 'http://127.0.0.1:8000/mcp',
+    daemonToken: '',
+    flowMcpUrl: `http://127.0.0.1:${addr.port}`,
+    cliPath: 'gflow',
+    profile: 'default',
+    defaultProjectId: '',
+    maxCredits: 30,
+    browserVisibility: 'headless' as const,
+  };
+
+  try {
+    const fullList = await flowMcpListProjectsDetailed(cfg);
+    assert.equal(fullList.synced, true);
+    assert.equal(fullList.projects.length, 2);
+    assert.equal(fullList.projects[0].title, '三顾茅庐');
+    assert.equal(fullList.projects[0].profile, 'flow-mcp-active');
+    assert.equal(fullList.projects[1].profile, 'flow-mcp');
+
+    const switched = await flowMcpOpenProject(
+      cfg,
+      '932c808d-b625-467f-b0a3-7ccd60287049'
+    );
+    assert.equal(switched.switched, true);
+    assert.equal(switched.title, '鸣人大战草帽');
+
+    mode = 'legacy';
+    const fallbackList = await flowMcpListProjectsDetailed(cfg);
+    assert.equal(fallbackList.synced, false);
+    assert.equal(fallbackList.projects.length, 1);
+    assert.equal(
+      fallbackList.projects[0].projectId,
+      '0d197309-e1c1-4dcf-8a95-420229e6ce13'
+    );
+    assert.match(fallbackList.note || '', /重启/);
+
+    const sameOpen = await flowMcpOpenProject(
+      cfg,
+      '0d197309-e1c1-4dcf-8a95-420229e6ce13'
+    );
+    assert.equal(sameOpen.switched, false);
+
+    await assert.rejects(
+      () => flowMcpOpenProject(cfg, '932c808d-b625-467f-b0a3-7ccd60287049'),
+      /重启/
+    );
+  } finally {
+    if (prevToken === undefined) delete process.env.FLOW_MCP_TOKEN;
+    else process.env.FLOW_MCP_TOKEN = prevToken;
+    server.close();
+  }
 });

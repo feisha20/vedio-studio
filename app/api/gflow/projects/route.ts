@@ -1,5 +1,6 @@
 import { cliSyncProjectsBestEffort } from '@/lib/gflow/cli-client';
 import { GflowClient, withGflowProfileLock } from '@/lib/gflow/client';
+import { flowMcpListProjectsDetailed } from '@/lib/gflow/flow-mcp-client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import { respData, respErr } from '@/shared/lib/resp';
 import { updateLocalCanvasDocumentMeta } from '@/shared/models/local-canvas-store';
@@ -13,6 +14,20 @@ export async function GET(request: Request) {
     const refresh = url.searchParams.get('refresh') === '1';
     const settings = await readProviderSettingsFromCookie();
     const client = new GflowClient(settings);
+
+    if (client.config.transport === 'flow-mcp') {
+      const res = await flowMcpListProjectsDetailed(client.config);
+      const response = respData({
+        projects: res.projects,
+        synced: res.synced,
+        added: 0,
+        updated: 0,
+        remoteCount: res.projects.length,
+        syncNote: res.note,
+      });
+      response.headers.set('Cache-Control', 'no-store');
+      return response;
+    }
 
     const syncResult = refresh
       ? await withGflowProfileLock(client.config.profile, () =>

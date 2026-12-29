@@ -1,3 +1,5 @@
+import { GflowClient } from '@/lib/gflow/client';
+import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import { respData, respErr } from '@/shared/lib/resp';
 import {
   deleteLocalCanvasDocument,
@@ -29,6 +31,7 @@ export async function PATCH(
     title?: string;
     flowProjectId?: string | null;
     flowProjectTitle?: string | null;
+    switchFlow?: boolean;
   };
 
   const hasMetaUpdate =
@@ -44,16 +47,48 @@ export async function PATCH(
     return respErr('canvas title is required');
   }
 
+  let resolvedFlowProjectTitle = body.flowProjectTitle;
+  let switched = false;
+
+  if (
+    typeof body.flowProjectId === 'string' &&
+    body.flowProjectId.trim() &&
+    body.switchFlow !== false
+  ) {
+    const settings = await readProviderSettingsFromCookie();
+    if (settings.gflowTransport === 'flow-mcp') {
+      try {
+        const opened = await new GflowClient(settings).openProject(
+          body.flowProjectId.trim()
+        );
+        if (opened) {
+          switched = opened.switched;
+          if (
+            opened.title &&
+            (!resolvedFlowProjectTitle ||
+              resolvedFlowProjectTitle.startsWith('常驻 Chrome 当前打开项目'))
+          ) {
+            resolvedFlowProjectTitle = opened.title;
+          }
+        }
+      } catch (err) {
+        return respErr(
+          err instanceof Error ? err.message : '切换 Flow 项目失败'
+        );
+      }
+    }
+  }
+
   const canvas = await updateLocalCanvasDocumentMeta(canvasId, {
     title: body.title !== undefined ? String(body.title).trim() : undefined,
     flowProjectId: body.flowProjectId,
-    flowProjectTitle: body.flowProjectTitle,
+    flowProjectTitle: resolvedFlowProjectTitle,
   });
   if (!canvas) {
     return respErr('canvas not found');
   }
 
-  return respData({ canvas });
+  return respData({ canvas, switched });
 }
 
 export async function DELETE(

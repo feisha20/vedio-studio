@@ -228,9 +228,19 @@ export function GflowStudioBar({
       if (json.code !== 0) {
         throw new Error(json.message || '绑定项目失败');
       }
+      const nextTitle =
+        (json.data?.canvas?.flowProjectTitle as string | null | undefined) ||
+        title;
+      const switched = Boolean(json.data?.switched);
       setFlowProjectId(projectId || '');
-      setFlowProjectTitle(title || '');
-      toast.success(projectId ? `已绑定 Flow 项目：${title || projectId}` : '已解除项目绑定');
+      setFlowProjectTitle(nextTitle || '');
+      toast.success(
+        !projectId
+          ? '已解除项目绑定'
+          : switched
+            ? `已在常驻 Chrome 中切换并绑定：${nextTitle || projectId}`
+            : `已绑定 Flow 项目：${nextTitle || projectId}`
+      );
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '绑定失败');
     }

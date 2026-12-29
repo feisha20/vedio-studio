@@ -159,6 +159,9 @@ export function StudioTopbar({
   const [isProjectsOpen, setIsProjectsOpen] = useState(false);
   const [newProjectTitle, setNewProjectTitle] = useState('');
   const [creatingProject, setCreatingProject] = useState(false);
+  const [switchingProjectId, setSwitchingProjectId] = useState<string | null>(
+    null
+  );
 
   const [isCharsOpen, setIsCharsOpen] = useState(false);
   const [characters, setCharacters] = useState<GflowCharacter[]>([]);
@@ -344,8 +347,12 @@ export function StudioTopbar({
     void fetchCharacters(flowProjectId, isSyncReq, isSyncReq);
   }, [flowProjectId, fetchCharacters, refreshCharactersTrigger]);
 
-  const bindProject = async (projectId: string | null, title: string | null) => {
+  const bindProject = async (
+    projectId: string | null,
+    title: string | null
+  ): Promise<boolean> => {
     try {
+      setSwitchingProjectId(projectId || '__unbind__');
       const res = await fetch(`/api/canvas/${canvasId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -358,14 +365,30 @@ export function StudioTopbar({
       if (json.code !== 0) {
         throw new Error(json.message || '绑定项目失败');
       }
-      onProjectBound(projectId, title);
+      const nextTitle =
+        (json.data?.canvas?.flowProjectTitle as string | null | undefined) ||
+        title;
+      const switched = Boolean(json.data?.switched);
+      onProjectBound(projectId, nextTitle);
       setCharacters([]);
       onCharactersChange([]);
+      if (status?.activeTransport === 'flow-mcp' && projectId) {
+        void fetchStatus(false, true);
+        void fetchProjects();
+      }
       toast.success(
-        projectId ? `已绑定 Flow 项目：${title || projectId}` : '已解除项目绑定'
+        !projectId
+          ? '已解除项目绑定'
+          : switched
+            ? `已在常驻 Chrome 中切换并绑定：${nextTitle || projectId}`
+            : `已绑定 Flow 项目：${nextTitle || projectId}`
       );
+      return true;
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '绑定失败');
+      return false;
+    } finally {
+      setSwitchingProjectId(null);
     }
   };
 
@@ -876,9 +899,7 @@ export function StudioTopbar({
             </DialogTitle>
             <DialogDescription className="text-[11px] leading-4 text-slate-500">
               {status?.activeTransport === 'flow-mcp'
-                ? status.flowMcpInProject
-                  ? '常驻 Chrome 已打开项目；点击「新建」可在 Flow Chrome 中创建并切换新项目。'
-                  : '常驻 Chrome 尚未打开项目，请在下方新建或直接在 Flow Chrome 窗口打开一个项目。'
+                ? '点击下方任意项目即可在常驻 Chrome 中自动切换并绑定；也可以直接新建项目。'
                 : '同一画布内的图片、视频与 @角色 共享该 Flow 项目上下文。'}
             </DialogDescription>
           </DialogHeader>
@@ -942,34 +963,53 @@ export function StudioTopbar({
             ) : (
               projects.map((p) => {
                 const active = p.projectId === flowProjectId;
+                const isFlowMcp = Boolean(p.profile?.startsWith('flow-mcp'));
+                const isChromeCurrent = p.profile === 'flow-mcp-active';
+                const isSwitching = switchingProjectId === p.projectId;
                 return (
                   <button
                     key={p.projectId}
                     type="button"
+                    disabled={switchingProjectId !== null}
                     onClick={() => {
-                      void bindProject(p.projectId, p.title);
-                      setIsProjectsOpen(false);
+                      void bindProject(p.projectId, p.title).then((ok) => {
+                        if (ok) setIsProjectsOpen(false);
+                      });
                     }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition ${
+                    className={`flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition disabled:opacity-60 ${
                       active
                         ? 'bg-indigo-50/90 ring-1 ring-inset ring-indigo-200'
                         : 'hover:bg-slate-100/80'
                     }`}
                   >
                     <div className="min-w-0">
-                      <div className="truncate text-xs font-medium text-slate-900">
-                        {p.title}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-medium text-slate-900">
+                          {p.title}
+                        </span>
+                        {isChromeCurrent ? (
+                          <span className="shrink-0 rounded bg-emerald-50 px-1 py-px text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200/80">
+                            Chrome 当前
+                          </span>
+                        ) : null}
                       </div>
                       <div className="flex items-center gap-1.5 text-[10px] tabular-nums text-slate-500">
                         <span>
-                          {p.imageCount} 图 · {p.videoCount} 视频
+                          {isFlowMcp
+                            ? 'Flow 项目'
+                            : `${p.imageCount} 图 · ${p.videoCount} 视频`}
                         </span>
                         <span className="font-mono text-slate-400">
                           {p.projectId.slice(0, 8)}
                         </span>
                       </div>
                     </div>
-                    {active ? (
+                    {isSwitching ? (
+                      <LoaderCircle
+                        className="size-3.5 shrink-0 animate-spin text-indigo-600"
+                        aria-hidden="true"
+                      />
+                    ) : active ? (
                       <Check className="size-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
                     ) : null}
                   </button>

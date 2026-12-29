@@ -1,10 +1,14 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 
-import { cacheCharacterThumbnailFromFile } from '@/lib/gflow/character-thumbnails';
+import {
+  cacheCharacterThumbnailFromFile,
+  findCachedCharacterThumbnail,
+} from '@/lib/gflow/character-thumbnails';
 import type {
   GflowAuthStatus,
   GflowCharacter,
@@ -174,6 +178,33 @@ function normalizeAssetRefName(raw: string): string {
   return clean.startsWith('asset:') ? clean : `asset:${clean}`;
 }
 
+export function sanitizeFlowMcpPrompt(prompt: string): string {
+  return prompt
+    .replace(/\r\n/g, '\n')
+    .replace(
+      /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})|@+/g,
+      (match, email) => (email ? match : '')
+    )
+    .replace(/\s+\/\s+/g, '/')
+    .replace(/(^|\s)\/+(?=\S)/g, '$1')
+    .replace(/[ \t]{2,}/g, ' ')
+    .trim();
+}
+
+export function stripCharacterBackdropClause(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return '';
+  const cleaned = trimmed
+    .replace(/[；;，,。]?\s*纯白干净无杂物背景[^。\n]*[。]?/g, '')
+    .replace(
+      /[；;，,。]?\s*(?:专业柔和棚拍均匀布光|人物居中|无任何风景或多余背景元素|无复杂阴影或风景元素|画面中不要出现任何文字)(?:[，,、；;。]|\s)*/g,
+      ''
+    )
+    .replace(/[；;，,。\s]+$/g, '')
+    .trim();
+  return cleaned || trimmed;
+}
+
 export function buildFlowMcpGenerateScene(
   payload:
     | { kind: 'image'; req: GflowImageRequest }
@@ -200,7 +231,7 @@ export function buildFlowMcpGenerateScene(
     }
     return {
       type: 'image',
-      prompt: req.prompt,
+      prompt: sanitizeFlowMcpPrompt(req.prompt),
       ...(modelLabel ? { model: modelLabel } : {}),
       aspect_ratio: aspect,
       download_quality: req.resolution === '2k' ? 'upscaled' : 'original',
@@ -235,7 +266,7 @@ export function buildFlowMcpGenerateScene(
 
   const scene: Record<string, unknown> = {
     type: 'video',
-    prompt: req.prompt,
+    prompt: sanitizeFlowMcpPrompt(req.prompt),
     model: modelLabel,
     aspect_ratio: aspect,
     ...(duration !== undefined ? { duration } : {}),
@@ -430,18 +461,36 @@ export async function uploadFileToFlowMcp(
   return data.path;
 }
 
+export function flowMcpThumbKey(name: string): string {
+  const hash = createHash('sha1')
+    .update(name.trim().toLowerCase())
+    .digest('hex')
+    .slice(0, 12);
+  return `flowmcp_${hash}`;
+}
+
+export function appendMediaCacheBust(
+  url: string,
+  version: number = Date.now()
+): string {
+  if (!url) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}v=${version}`;
+}
+
 function findFlowMcpCastPortrait(name: string): string | null {
   const castDir = path.join(FLOW_MCP_OUTPUT_ROOT, '_cast');
   if (!existsSync(castDir)) return null;
   const target = name.trim().toLowerCase();
   const slug = target.replace(/[^\w.-]+/g, '_');
+  const hasAsciiSlug = /[a-z0-9]/i.test(slug);
   try {
     const files = readdirSync(castDir);
     for (const file of files) {
       const ext = path.extname(file).toLowerCase();
       if (!['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) continue;
       const base = path.basename(file, ext).toLowerCase();
-      if (base === target || (slug && base === slug)) {
+      if (base === target || (hasAsciiSlug && base === slug)) {
         return path.join(castDir, file);
       }
     }
@@ -540,24 +589,128 @@ export async function flowMcpGetStatus(
   }
 }
 
+function isFlowMcpEndpointNotFoundError(err: unknown): boolean {
+  return err instanceof Error && /not found|http 404/i.test(err.message);
+}
+
+export async function flowMcpListProjectsDetailed(config: GflowConfig): Promise<{
+  projects: GflowProjectSummary[];
+  synced: boolean;
+  note: string | null;
+}> {
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) {
+    return {
+      projects: [],
+      synced: false,
+      note: '未检测到运行中的 flow-mcp 服务',
+    };
+  }
+
+  try {
+    const rawList = await callFlowMcp<
+      Array<{ id?: string; title?: string; url?: string; active?: boolean }>
+    >(baseUrl, 'projects', {}, 25_000);
+    const projects: GflowProjectSummary[] = (Array.isArray(rawList) ? rawList : [])
+      .map((item): GflowProjectSummary | null => {
+        const id = String(item?.id || '').trim();
+        if (!id) return null;
+        return {
+          projectId: id,
+          title: String(item?.title || '').trim() || '未命名项目',
+          profile: item?.active ? 'flow-mcp-active' : 'flow-mcp',
+          imageCount: 0,
+          videoCount: 0,
+          createdAt: null,
+          url: item?.url || `https://flow.google.com/project/${id}`,
+        };
+      })
+      .filter((p): p is GflowProjectSummary => Boolean(p));
+    return { projects, synced: true, note: null };
+  } catch (err) {
+    if (isFlowMcpEndpointNotFoundError(err)) {
+      const status = await flowMcpGetStatus(config, false);
+      const fallback: GflowProjectSummary[] =
+        status.reachable && status.inProject && status.openProjectId
+          ? [
+              {
+                projectId: status.openProjectId,
+                title: '常驻 Chrome 当前打开项目',
+                profile: 'flow-mcp-active',
+                imageCount: 0,
+                videoCount: 0,
+                createdAt: null,
+                url: status.projectUrl,
+              },
+            ]
+          : [];
+      return {
+        projects: fallback,
+        synced: false,
+        note: '当前运行中的 flow-mcp 尚未重启加载新接口，重启 flow-mcp 后可读取全部项目',
+      };
+    }
+    throw err;
+  }
+}
+
 export async function flowMcpListProjects(
   config: GflowConfig
 ): Promise<GflowProjectSummary[]> {
-  const status = await flowMcpGetStatus(config, false);
-  if (!status.reachable || !status.inProject || !status.openProjectId) {
-    return [];
+  const res = await flowMcpListProjectsDetailed(config);
+  return res.projects;
+}
+
+export async function flowMcpOpenProject(
+  config: GflowConfig,
+  projectId: string
+): Promise<{
+  projectId: string;
+  title: string;
+  url: string;
+  switched: boolean;
+}> {
+  const cleanId = projectId.trim();
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) {
+    throw new Error('未检测到运行中的 flow-mcp 服务，请先启动 flow-mcp。');
   }
-  return [
-    {
-      projectId: status.openProjectId,
-      title: '常驻 Chrome 当前打开项目',
-      profile: 'flow-mcp',
-      imageCount: 0,
-      videoCount: 0,
-      createdAt: null,
-      url: status.projectUrl,
-    },
-  ];
+
+  try {
+    const res = await callFlowMcp<{
+      id?: string;
+      title?: string;
+      url?: string;
+      switched?: boolean;
+    }>(baseUrl, 'open_project', { project_id: cleanId }, 45_000);
+    return {
+      projectId: String(res.id || cleanId).trim(),
+      title: String(res.title || '').trim(),
+      url: String(res.url || `https://flow.google.com/project/${cleanId}`),
+      switched: Boolean(res.switched),
+    };
+  } catch (err) {
+    if (isFlowMcpEndpointNotFoundError(err)) {
+      const status = await flowMcpGetStatus(config, false);
+      if (
+        status.openProjectId &&
+        status.openProjectId.toLowerCase() === cleanId.toLowerCase()
+      ) {
+        return {
+          projectId: status.openProjectId,
+          title: '',
+          url:
+            status.projectUrl ||
+            `https://flow.google.com/project/${status.openProjectId}`,
+          switched: false,
+        };
+      }
+      throw new Error(
+        '当前运行中的 flow-mcp 尚未重启加载切换接口，请先重启 flow-mcp 服务后再一键切换项目。'
+      );
+    }
+    throw err;
+  }
 }
 
 export async function flowMcpCreateProject(
@@ -609,16 +762,23 @@ export async function flowMcpListCharacters(
     if (!name) continue;
     let thumbnailUrl: string | null = null;
     let thumbnailLocalPath: string | null = null;
-    const portrait = findFlowMcpCastPortrait(name);
-    if (portrait) {
-      const cached = await cacheCharacterThumbnailFromFile(
-        safeProj,
-        `flowmcp_${name}`,
-        portrait
-      ).catch(() => null);
-      if (cached) {
-        thumbnailUrl = cached.url;
-        thumbnailLocalPath = cached.localPath;
+    const thumbKey = flowMcpThumbKey(name);
+    const cachedExisting = findCachedCharacterThumbnail(safeProj, thumbKey);
+    if (cachedExisting) {
+      thumbnailUrl = cachedExisting.url;
+      thumbnailLocalPath = cachedExisting.localPath;
+    } else {
+      const portrait = findFlowMcpCastPortrait(name);
+      if (portrait) {
+        const cached = await cacheCharacterThumbnailFromFile(
+          safeProj,
+          thumbKey,
+          portrait
+        ).catch(() => null);
+        if (cached) {
+          thumbnailUrl = cached.url;
+          thumbnailLocalPath = cached.localPath;
+        }
       }
     }
     result.push({
@@ -665,11 +825,11 @@ export async function flowMcpCreateCharacter(
     if (!combined) {
       throw new Error('请提供角色外观描述或定妆参考图。');
     }
-    body.describe = combined.slice(0, 1200);
+    body.describe = sanitizeFlowMcpPrompt(combined).slice(0, 1200);
     body.aspect_ratio = '3:4';
   }
   if (params.personality?.trim()) {
-    body.personality = params.personality.trim().slice(0, 500);
+    body.personality = sanitizeFlowMcpPrompt(params.personality).slice(0, 500);
   }
   if (params.voice?.trim()) {
     body.voice = params.voice.trim();
@@ -691,11 +851,80 @@ export async function flowMcpCreateCharacter(
   if (candidateThumb) {
     const cached = await cacheCharacterThumbnailFromFile(
       params.projectId.trim() || 'flow-mcp',
-      `flowmcp_${displayName}`,
+      flowMcpThumbKey(displayName),
       candidateThumb
     ).catch(() => null);
     if (cached) {
-      thumbnailUrl = cached.url;
+      thumbnailUrl = appendMediaCacheBust(cached.url);
+      thumbnailLocalPath = cached.localPath;
+    }
+  }
+
+  return {
+    entityId: `flowmcp:${displayName}`,
+    displayName,
+    voice: params.voice?.trim() || null,
+    personality: params.personality?.trim() || null,
+    thumbnailMediaId: null,
+    thumbnailUrl,
+    thumbnailLocalPath,
+    workflowIds: [],
+  };
+}
+
+export async function flowMcpEditCharacter(
+  config: GflowConfig,
+  params: {
+    projectId: string;
+    name: string;
+    change: string;
+    look?: string | null;
+    voice?: string | null;
+    personality?: string | null;
+  }
+): Promise<GflowCharacter> {
+  const baseUrl = await resolveFlowMcpBaseUrl(config.flowMcpUrl);
+  if (!baseUrl) {
+    throw new Error('未检测到运行中的 flow-mcp 服务。');
+  }
+  const cleanName = params.name.trim().slice(0, 60);
+  const cleanChange = sanitizeFlowMcpPrompt(params.change).slice(0, 600);
+  if (!cleanChange) {
+    throw new Error('请提供角色重绘的外观描述。');
+  }
+  const cleanLook = sanitizeFlowMcpPrompt(
+    stripCharacterBackdropClause(params.look || params.change)
+  ).slice(0, 1500);
+
+  const res = await callFlowMcp<{
+    name?: string;
+    portrait?: string;
+    note?: string;
+  }>(
+    baseUrl,
+    'character_edit',
+    {
+      name: cleanName,
+      change: cleanChange,
+      look: cleanLook,
+    },
+    360_000
+  );
+
+  const displayName = String(res.name || cleanName).trim();
+  let thumbnailUrl: string | null = null;
+  let thumbnailLocalPath: string | null = null;
+  const candidateThumb =
+    (res.portrait && existsSync(res.portrait) ? res.portrait : null) ||
+    findFlowMcpCastPortrait(displayName);
+  if (candidateThumb) {
+    const cached = await cacheCharacterThumbnailFromFile(
+      params.projectId.trim() || 'flow-mcp',
+      flowMcpThumbKey(displayName),
+      candidateThumb
+    ).catch(() => null);
+    if (cached) {
+      thumbnailUrl = appendMediaCacheBust(cached.url);
       thumbnailLocalPath = cached.localPath;
     }
   }
@@ -750,7 +979,7 @@ export async function flowMcpStartJob(
       {
         project: projectFolder,
         asset: assetTitleFromSource(payload.req.sourceVideo),
-        prompt: payload.req.prompt,
+        prompt: sanitizeFlowMcpPrompt(payload.req.prompt),
         acknowledge_cost: true,
         download_quality: 'original',
       },
@@ -779,7 +1008,7 @@ export async function flowMcpStartJob(
       {
         project: projectFolder,
         asset: assetTitleFromSource(payload.req.sourceVideo),
-        prompt: payload.req.prompt,
+        prompt: sanitizeFlowMcpPrompt(payload.req.prompt),
         seconds: Math.max(3, Math.min(10, Math.round(payload.req.duration || 8))),
         max_credits: Math.max(0, Math.floor(maxCredits)),
         download_quality: 'original',
@@ -921,11 +1150,15 @@ export async function flowMcpPollTask(
     };
   }
   if (job.status === 'failed') {
+    const rawError = job.error || job.note || 'flow-mcp 生成失败';
+    const error = /cdk-overlay-backdrop|intercepts pointer events/i.test(rawError)
+      ? `${rawError}\n（Flow 浏览器窗口被浮层/弹窗遮挡，请切到常驻 Chrome 的 Flow 页面按 Esc 或关闭弹窗后重试）`
+      : rawError;
     return {
       taskId,
       transport: 'flow-mcp',
       status: 'failed',
-      error: job.error || job.note || 'flow-mcp 生成失败',
+      error,
       statusMessage: job.progress || null,
     };
   }

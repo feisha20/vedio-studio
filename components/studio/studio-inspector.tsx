@@ -461,7 +461,7 @@ export function StudioInspector({
       ? selectedNodeData.characterMode === 'existing'
         ? '同步角色状态'
         : selectedNodeData.entityId
-          ? '重新创建角色'
+          ? '重新生成角色（重绘）'
           : '创建并入库角色'
       : selectedNodeData.nodeType === 'audio' &&
           selectedNodeData.model === 'gflow-edge-tts'
@@ -1095,7 +1095,9 @@ export function StudioInspector({
                               onUpdateNode(selectedNodeId, {
                                 entityId: null,
                                 thumbnailMediaId: null,
+                                avatar: null,
                                 status: 'idle',
+                                errorMessage: null,
                               } as Partial<CanvasNodeData>)
                             }
                             className="shrink-0 text-[10px] underline hover:text-emerald-950"

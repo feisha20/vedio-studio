@@ -17,12 +17,15 @@ import {
 } from '@/lib/gflow/cli-client';
 import {
   FLOW_MCP_VOICES,
+  appendMediaCacheBust,
   flowMcpCancelTask,
   flowMcpCreateCharacter,
   flowMcpCreateProject,
+  flowMcpEditCharacter,
   flowMcpGetStatus,
   flowMcpListCharacters,
   flowMcpListProjects,
+  flowMcpOpenProject,
   flowMcpPollTask,
   flowMcpStartJob,
   resolveFlowMcpBaseUrl,
@@ -505,6 +508,13 @@ export class GflowClient {
     );
   }
 
+  async openProject(projectId: string) {
+    if (this.config.transport === 'flow-mcp') {
+      return flowMcpOpenProject(this.config, projectId);
+    }
+    return null;
+  }
+
   async listCharacters(
     projectId: string,
     options?: { useCache?: boolean; syncThumbnails?: boolean }
@@ -695,7 +705,7 @@ export class GflowClient {
           candidateThumbPath
         ).catch(() => null);
         if (cached) {
-          created.thumbnailUrl = cached.url;
+          created.thumbnailUrl = appendMediaCacheBust(cached.url);
           created.thumbnailLocalPath = cached.localPath;
         }
       }
@@ -709,7 +719,7 @@ export class GflowClient {
           (c) => c.entityId === created.entityId
         );
         if (matched?.thumbnailUrl) {
-          created.thumbnailUrl = matched.thumbnailUrl;
+          created.thumbnailUrl = appendMediaCacheBust(matched.thumbnailUrl);
           created.thumbnailLocalPath = matched.thumbnailLocalPath || null;
         }
       }
@@ -717,6 +727,22 @@ export class GflowClient {
       invalidateGflowCharacterCache(params.projectId);
       return created;
     });
+  }
+
+  async editCharacter(params: {
+    projectId: string;
+    name: string;
+    change: string;
+    look?: string | null;
+    voice?: string | null;
+    personality?: string | null;
+  }): Promise<GflowCharacter> {
+    if (this.config.transport !== 'flow-mcp') {
+      throw new Error('原地重绘角色仅在 Flow MCP（常驻 Chrome）模式下支持。');
+    }
+    const updated = await flowMcpEditCharacter(this.config, params);
+    invalidateGflowCharacterCache(params.projectId);
+    return updated;
   }
 
   async listVoices(): Promise<GflowVoicePreset[]> {

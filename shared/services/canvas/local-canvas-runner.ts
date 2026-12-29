@@ -23,6 +23,7 @@ import {
   startCharacterAsyncTask,
 } from '@/lib/gflow/character-tasks';
 import { GflowClient } from '@/lib/gflow/client';
+import { stripCharacterBackdropClause } from '@/lib/gflow/flow-mcp-client';
 import type {
   GflowCharacter,
   GflowImageModel,
@@ -917,39 +918,59 @@ export async function executeLocalCanvasNode({
             }
             resolvedChar = found;
           } else {
-            setStatusMessage('正在检查项目内是否已有同名角色…');
-            const existingList = await client
-              .listCharacters(projectId, { useCache: false })
-              .catch(() => [] as GflowCharacter[]);
-            const matchedExisting = findMatchingCharacter(existingList, {
-              entityId,
-              characterName,
-            });
+            const imagePath =
+              fallbackAvatar?.localPath ||
+              (fallbackAvatar?.url
+                ? resolveLocalMediaPathFromUrl(fallbackAvatar.url)
+                : null) ||
+              null;
 
-            if (matchedExisting) {
-              setStatusMessage(`已复用现有角色 @${matchedExisting.displayName}，正在同步缩略图…`);
-              if (!matchedExisting.thumbnailUrl) {
-                const syncedList = await client
-                  .listCharacters(projectId, {
-                    useCache: false,
-                    syncThumbnails: true,
-                  })
-                  .catch(() => [] as GflowCharacter[]);
-                const syncedMatch = findMatchingCharacter(syncedList, {
-                  entityId: matchedExisting.entityId,
-                  characterName: matchedExisting.displayName,
+            if (settings.gflowTransport === 'flow-mcp' && !imagePath) {
+              setStatusMessage('正在检查项目内是否已有同名角色…');
+              const existingList = await client
+                .listCharacters(projectId, { useCache: false })
+                .catch(() => [] as GflowCharacter[]);
+              const matchedExisting = findMatchingCharacter(existingList, {
+                characterName,
+              });
+
+              if (matchedExisting) {
+                setStatusMessage(
+                  `正在 Google Flow 原地重绘 @${matchedExisting.displayName} 定妆照…`
+                );
+                const cleanLook = [
+                  stripCharacterBackdropClause(facePrompt),
+                  bodyPrompt ? stripCharacterBackdropClause(bodyPrompt) : '',
+                ]
+                  .filter(Boolean)
+                  .join('. ');
+                resolvedChar = await client.editCharacter({
+                  projectId,
+                  name: matchedExisting.displayName,
+                  change: facePrompt,
+                  look: cleanLook || facePrompt,
+                  voice: fallbackVoice || null,
+                  personality: fallbackPersonality || null,
                 });
-                resolvedChar = syncedMatch || matchedExisting;
               } else {
-                resolvedChar = matchedExisting;
+                setStatusMessage('正在 Google Flow 创建新角色定妆照…');
+                resolvedChar = await client.createCharacter({
+                  projectId,
+                  name: characterName,
+                  imagePath: null,
+                  facePrompt,
+                  bodyPrompt: bodyPrompt || null,
+                  voice: fallbackVoice || null,
+                  personality: fallbackPersonality || null,
+                });
               }
             } else {
-              const imagePath =
-                fallbackAvatar?.localPath ||
-                (fallbackAvatar?.url
-                  ? resolveLocalMediaPathFromUrl(fallbackAvatar.url)
-                  : null) ||
-                null;
+              const existingList = await client
+                .listCharacters(projectId, { useCache: false })
+                .catch(() => [] as GflowCharacter[]);
+              const existedBefore = Boolean(
+                findMatchingCharacter(existingList, { characterName })
+              );
               setStatusMessage(
                 bodyPrompt && !imagePath
                   ? '正在 Google Flow 创建角色与三视图（约需 3–6 分钟）…'
@@ -966,7 +987,10 @@ export async function executeLocalCanvasNode({
                   personality: fallbackPersonality || null,
                 });
               } catch (createErr) {
-                // Flow may have saved the entity before a slow browser cleanup/timeout.
+                if (existedBefore) {
+                  throw createErr;
+                }
+                // Flow may have saved the new entity before a slow browser cleanup/timeout.
                 const list = await client
                   .listCharacters(projectId, { useCache: false })
                   .catch(() => [] as GflowCharacter[]);
