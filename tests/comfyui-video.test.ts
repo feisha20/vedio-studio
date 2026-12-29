@@ -18,6 +18,12 @@ import {
   uploadImageToComfy,
 } from '../lib/comfyui/client';
 import {
+  buildNodeLabelMapFromWorkflows,
+  createInitialComfySnapshot,
+  mapComfyNodeClassToChineseLabel,
+  parseComfyWsMessage,
+} from '../lib/comfyui/monitor';
+import {
   summarizeComfyWorkflow,
   validateComfyApiWorkflow,
 } from '../lib/comfyui/workflow-store';
@@ -399,4 +405,106 @@ User request:
     }),
     manual
   );
+});
+
+test('ComfyUI monitor parsers handle crystools, queue status, executing labels, and step progress', () => {
+  assert.equal(mapComfyNodeClassToChineseLabel('SamplerCustomAdvanced'), '采样渲染');
+  assert.equal(mapComfyNodeClassToChineseLabel('VAEDecodeAudio'), '解码音频');
+  assert.equal(mapComfyNodeClassToChineseLabel('VAEDecode'), '解码视频');
+  assert.equal(mapComfyNodeClassToChineseLabel('SaveVideo'), '保存视频');
+
+  const labelMap = buildNodeLabelMapFromWorkflows([SAMPLE_MINIMAX_H3_API_WF]);
+  assert.equal(labelMap['120'], '采样渲染');
+  assert.equal(labelMap['92'], '保存视频');
+
+  let snap = createInitialComfySnapshot('http://127.0.0.1:8188');
+  const hwPatch = parseComfyWsMessage(
+    {
+      type: 'crystools.monitor',
+      data: {
+        cpu_utilization: 2.4,
+        ram_total: 189928583168,
+        ram_used: 60340375552,
+        ram_used_percent: 32.7,
+        gpus: [
+          {
+            gpu_utilization: 99.6,
+            gpu_temperature: 53.2,
+            vram_total: 102641958912,
+            vram_used: 53800861696,
+            vram_used_percent: 52.4,
+          },
+        ],
+      },
+    },
+    snap,
+    labelMap
+  );
+  assert.ok(hwPatch);
+  snap = { ...snap, ...hwPatch };
+  assert.equal(snap.connected, true);
+  assert.equal(snap.source, 'crystools');
+  assert.equal(snap.cpuPercent, 2);
+  assert.equal(snap.ramPercent, 33);
+  assert.equal(snap.gpuPercent, 100);
+  assert.equal(snap.vramPercent, 52);
+  assert.equal(snap.tempC, 53);
+
+  snap = {
+    ...snap,
+    ...parseComfyWsMessage(
+      { type: 'status', data: { status: { exec_info: { queue_remaining: 2 } } } },
+      snap,
+      labelMap
+    ),
+  };
+  assert.equal(snap.queueRemaining, 2);
+
+  snap = {
+    ...snap,
+    ...parseComfyWsMessage({ type: 'executing', data: { node: '120' } }, snap, labelMap),
+  };
+  assert.equal(snap.executingLabel, '采样渲染');
+
+  snap = {
+    ...snap,
+    ...parseComfyWsMessage(
+      { type: 'progress', data: { value: 5, max: 8, node: '120' } },
+      snap,
+      labelMap
+    ),
+  };
+  assert.equal(snap.stepValue, 5);
+  assert.equal(snap.stepMax, 8);
+  assert.equal(snap.stepPercent, 63);
+
+  snap = {
+    ...snap,
+    ...parseComfyWsMessage(
+      { type: 'status', data: { status: { exec_info: { queue_remaining: 0 } } } },
+      snap,
+      labelMap
+    ),
+  };
+  assert.equal(snap.queueRemaining, 0);
+  assert.equal(snap.executingLabel, null);
+  assert.equal(snap.stepPercent, null);
+
+  snap = {
+    ...snap,
+    ...parseComfyWsMessage(
+      {
+        type: 'progress_state',
+        data: {
+          nodes: {
+            '92': { state: 'running', value: 1, max: 2 },
+          },
+        },
+      },
+      snap,
+      labelMap
+    ),
+  };
+  assert.equal(snap.executingLabel, '保存视频');
+  assert.equal(snap.stepPercent, 50);
 });

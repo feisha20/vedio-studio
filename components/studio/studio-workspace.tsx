@@ -44,6 +44,7 @@ import {
 import { toast } from 'sonner';
 
 import { StudioAiPanel } from '@/components/studio/studio-ai-panel';
+import { StudioComfyHud } from '@/components/studio/studio-comfy-hud';
 import { StudioInspector } from '@/components/studio/studio-inspector';
 import {
   StudioQueuePanel,
@@ -239,6 +240,7 @@ function StudioWorkspaceInner({
   );
   const [agyLoading, setAgyLoading] = useState(false);
   const [videoEngine, setVideoEngine] = useState<'gflow' | 'comfyui'>('gflow');
+  const [comfyMonitorReconnectKey, setComfyMonitorReconnectKey] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showMinimap, setShowMinimap] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(
@@ -676,6 +678,16 @@ function StudioWorkspaceInner({
         mode: 'pending',
       }),
     [rawEdges, rawNodes]
+  );
+
+  const hasComfyVideoNode = useMemo(
+    () =>
+      rawNodes.some(
+        (n) =>
+          n.type === 'video' &&
+          (n.data as { model?: string } | undefined)?.model === 'comfyui-video'
+      ),
+    [rawNodes]
   );
 
   const selectedDownstreamCount = useMemo(
@@ -2545,6 +2557,7 @@ function StudioWorkspaceInner({
         onSettingsSaved={() => {
           void fetchAgyModels(true);
           void fetchVideoEngine();
+          setComfyMonitorReconnectKey((k) => k + 1);
         }}
       />
 
@@ -2757,6 +2770,11 @@ function StudioWorkspaceInner({
               <MapIcon className="size-3.5" aria-hidden="true" />
             </button>
           </div>
+
+          <StudioComfyHud
+            enabled={videoEngine === 'comfyui' || hasComfyVideoNode}
+            reconnectKey={comfyMonitorReconnectKey}
+          />
 
           <StudioQueuePanel
             open={queueOpen}
