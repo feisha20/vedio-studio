@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Clock3,
@@ -152,15 +152,20 @@ export function CanvasListPage({
   >([]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const fetchTemplates = useCallback(async () => {
+    try {
+      const res = await fetch('/api/canvas/templates', { cache: 'no-store' });
+      const json = await res.json();
+      if (json.code === 0 && Array.isArray(json.data?.templates)) {
+        setTemplates(json.data.templates);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
-    void fetch('/api/canvas/templates')
-      .then((res) => res.json())
-      .then((json) => {
-        if (json.code === 0 && Array.isArray(json.data?.templates)) {
-          setTemplates(json.data.templates);
-        }
-      })
-      .catch(() => undefined);
+    void fetchTemplates();
 
     void fetch('/api/gflow/status?includeCredits=0', { cache: 'no-store' })
       .then((res) => res.json())
@@ -170,7 +175,7 @@ export function CanvasListPage({
         }
       })
       .catch(() => undefined);
-  }, []);
+  }, [fetchTemplates]);
 
   useEffect(() => {
     const onboardingState = window.localStorage.getItem(
@@ -337,6 +342,9 @@ export function CanvasListPage({
       <ProviderSettingsDialog
         open={isProviderDialogOpen}
         onOpenChange={setIsProviderDialogOpen}
+        onSaved={() => {
+          void fetchTemplates();
+        }}
       />
       <OnboardingWizard
         open={isOnboardingOpen}

@@ -1,4 +1,5 @@
 import type { GflowCharacter } from '@/lib/gflow/types';
+import { syncVideoTextForEngine } from '@/shared/lib/canvas/model-options';
 import {
   buildStoryboardCanvasSubgraph,
   parseStoryboardPlanJson,
@@ -385,7 +386,7 @@ export function buildCanvasAgentPrompt({
 
 【重要规则】
 - 可选模型：图片 gflow-nano-banana-3；视频 gflow-omni-1.2-flash / gflow-veo-3.1-lite / comfyui-video（本地隧道 ComfyUI / MiniMax H3）/ gflow-video-assemble；音频 gflow-edge-tts；文本 gemini-4-hydrogen-medium。
-- 当前工作台默认视频引擎：${defaultVideoEngine === 'comfyui' ? 'ComfyUI 本地隧道（MiniMax H3，新拆镜 videoModel 请默认填写 "comfyui-video"，0 Flow 积分）' : 'Google Flow（新拆镜 videoModel 默认填写 "gflow-omni-1.2-flash"）'}。
+- 当前工作台默认视频引擎：${defaultVideoEngine === 'comfyui' ? 'ComfyUI 本地隧道（MiniMax H3，新拆镜或新增视频节点的 model 必须填写 "comfyui-video"，maxCredits 填 0，标题中不要出现 Omni 1.2 Flash，可标注 MiniMax H3）' : 'Google Flow（新拆镜 videoModel 默认填写 "gflow-omni-1.2-flash"）'}。
 - 已有 Flow 角色（见 existingFlowCharacters）若剧情用到，请直接复用完全一致的 name（不加 @）。
 - 所有生成内容（标题、视觉风格、角色 facePrompt、图片/视频提示词、旁白、回复）必须全部使用【简体中文】，不要输出英文提示词。
 - 创建角色时，facePrompt 必须强调「纯白干净无杂物背景、棚拍均匀布光、人物居中、无风景与多余元素」，避免复杂背景影响人物一致性。
@@ -504,6 +505,7 @@ export function parseCanvasAgentResponse(
   ctx: {
     existingCharacters?: Array<{ entityId?: string | null; displayName: string }>;
     defaultVideoModel?: string;
+    userMessage?: string;
   } = {}
 ): CanvasAgentResponse {
   const obj = extractFirstJsonObject(rawText);
@@ -519,6 +521,10 @@ export function parseCanvasAgentResponse(
       ? obj.reply.trim()
       : '已为你更新画布。';
 
+  const preferComfy =
+    ctx.defaultVideoModel === 'comfyui-video' &&
+    !/\b(omni|veo|google\s*flow)\b/i.test(ctx.userMessage || '');
+
   const rawActions = Array.isArray(obj.actions) ? obj.actions : [];
   const actions: CanvasAgentAction[] = [];
 
@@ -530,18 +536,27 @@ export function parseCanvasAgentResponse(
     if (type === 'expand_storyboard' && rec.plan && typeof rec.plan === 'object') {
       try {
         const planRec = rec.plan as Record<string, unknown>;
+        const chosenVideoModel = preferComfy
+          ? 'comfyui-video'
+          : typeof planRec.videoModel === 'string' && planRec.videoModel.trim()
+            ? planRec.videoModel
+            : ctx.defaultVideoModel || 'gflow-omni-1.2-flash';
         const plan = parseStoryboardPlanJson(JSON.stringify(planRec), {
           aspectRatio: planRec.aspectRatio === '9:16' ? '9:16' : '16:9',
-          videoModel:
-            typeof planRec.videoModel === 'string' && planRec.videoModel.trim()
-              ? planRec.videoModel
-              : ctx.defaultVideoModel || 'gflow-omni-1.2-flash',
+          videoModel: chosenVideoModel,
           voice:
             typeof planRec.voice === 'string'
               ? planRec.voice
               : 'zh-CN-YunjianNeural',
           existingCharacters: ctx.existingCharacters,
         });
+        if (preferComfy) {
+          plan.title = syncVideoTextForEngine(plan.title, 'comfyui');
+          plan.shots = plan.shots.map((s) => ({
+            ...s,
+            title: syncVideoTextForEngine(s.title, 'comfyui'),
+          }));
+        }
         actions.push({
           type: 'expand_storyboard',
           plan,
@@ -563,6 +578,20 @@ export function parseCanvasAgentResponse(
       VALID_NODE_TYPES.has(rec.nodeType as CanvasNodeType)
     ) {
       const patch = normalizeNodePatch(rec);
+      if (
+        preferComfy &&
+        rec.nodeType === 'video' &&
+        patch.referenceMode !== 'video_assemble' &&
+        patch.model !== 'gflow-video-assemble'
+      ) {
+        if (!patch.model || patch.model === 'gflow-omni-1.2-flash') {
+          patch.model = 'comfyui-video';
+          patch.maxCredits = 0;
+        }
+        patch.title = patch.title
+          ? syncVideoTextForEngine(patch.title, 'comfyui')
+          : '视频 · MiniMax H3';
+      }
       actions.push({
         type: 'add_node',
         nodeId:
@@ -733,6 +762,7 @@ export function applyCanvasAgentActions(
     selectedNodeId?: string | null;
     flowProjectId?: string | null;
     existingCharacters?: GflowCharacter[];
+    defaultVideoEngine?: 'gflow' | 'comfyui';
   } = {}
 ): CanvasAgentApplyResult {
   let nodes = structuredClone(graph.nodes || []);
@@ -856,10 +886,28 @@ export function applyCanvasAgentActions(
           : 80 + (nodes.length % 4) * 240);
 
       const defaults = createDefaultCanvasNodeData(action.nodeType, 'zh');
+      const useComfyDefault =
+        action.nodeType === 'video' &&
+        ctx.defaultVideoEngine === 'comfyui' &&
+        action.referenceMode !== 'video_assemble' &&
+        action.model !== 'gflow-video-assemble';
+      const baseDefaults: Record<string, unknown> = useComfyDefault
+        ? {
+            ...(defaults as Record<string, unknown>),
+            model: 'comfyui-video',
+            maxCredits: 0,
+            subtitle: 'ComfyUI · MiniMax H3',
+            title: action.title
+              ? syncVideoTextForEngine(action.title, 'comfyui')
+              : '视频 · MiniMax H3',
+          }
+        : (defaults as Record<string, unknown>);
       const data = applyPatchToNodeData(
         action.nodeType,
-        defaults as Record<string, unknown>,
-        action
+        baseDefaults,
+        useComfyDefault && action.title
+          ? { ...action, title: syncVideoTextForEngine(action.title, 'comfyui') }
+          : action
       );
       const newNode: SerializedCanvasNode = {
         id: baseId,

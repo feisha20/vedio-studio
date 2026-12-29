@@ -150,6 +150,7 @@ export async function POST(request: Request) {
             settings.videoEngine === 'comfyui'
               ? 'comfyui-video'
               : 'gflow-omni-1.2-flash',
+          userMessage: message,
         });
 
         send('result', {

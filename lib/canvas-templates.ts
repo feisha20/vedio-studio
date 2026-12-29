@@ -7,7 +7,7 @@ export interface CanvasWorkflowTemplate {
   descriptionZh: string;
   descriptionEn: string;
   badge: string;
-  buildGraph: () => SerializedCanvasGraph;
+  buildGraph: (videoEngine?: 'gflow' | 'comfyui') => SerializedCanvasGraph;
 }
 
 export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
@@ -18,7 +18,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
     descriptionZh: '最简工作流：剧本创意笔记 → Google Flow Omni 1.2 Flash 一键出片（支持 3–15 秒）。',
     descriptionEn: 'Minimal flow: creative brief note → Google Flow Omni 1.2 Flash clip (3–15s).',
     badge: '文生视频',
-    buildGraph: () => ({
+    buildGraph: (videoEngine = 'gflow') => {
+      const isComfy = videoEngine === 'comfyui';
+      return {
       version: 1,
       viewport: { x: 80, y: 80, zoom: 0.9 },
       nodes: [
@@ -48,17 +50,19 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 460, y: 100 },
           data: {
             nodeType: 'video',
-            title: '主镜头 · Omni 1.2 Flash',
-            subtitle: '文生视频 16:9 · 8 秒',
+            title: isComfy ? '主镜头 · MiniMax H3' : '主镜头 · Omni 1.2 Flash',
+            subtitle: isComfy
+              ? 'ComfyUI · MiniMax H3 · 16:9 · 8 秒'
+              : '文生视频 16:9 · 8 秒',
             prompt:
               '画面中不要出现任何文字：低机位缓慢跟拍雨夜赛博朋克小巷，青色与洋红霓虹灯牌倒映在积水路面，街边通风口飘起缕缕蒸汽，35mm 电影变形宽银幕质感，伴随细雨与远处城市环境音。',
-            model: 'gflow-omni-1.2-flash',
+            model: isComfy ? 'comfyui-video' : 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'auto',
             aspectRatio: '16:9',
             resolution: '720p',
             duration: '8',
-            maxCredits: 30,
+            maxCredits: isComfy ? 0 : 30,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -81,7 +85,8 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           type: 'default',
         },
       ],
-    }),
+    };
+    },
   },
   {
     id: 'i2v-first-last',
@@ -90,7 +95,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
     descriptionZh: '先用免费额度 Nano Banana 3 生成并审定首帧与尾帧，再交由 Omni 首尾帧平滑过渡。',
     descriptionEn: 'Generate start & end stills with Nano Banana 3, then animate between them with Omni.',
     badge: '首尾帧转场',
-    buildGraph: () => ({
+    buildGraph: (videoEngine = 'gflow') => {
+      const isComfy = videoEngine === 'comfyui';
+      return {
       version: 1,
       viewport: { x: 40, y: 40, zoom: 0.82 },
       nodes: [
@@ -160,17 +167,17 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 520, y: 220 },
           data: {
             nodeType: 'video',
-            title: '首尾帧延时转场视频',
+            title: isComfy ? '首尾帧延时转场视频 · MiniMax H3' : '首尾帧延时转场视频',
             subtitle: '清晨 → 暮色（8 秒）',
             prompt:
               '画面中不要出现任何文字：以同一木桌上的拿铁咖啡为主体，呈现从清晨到暮色的电影感平滑延时过渡，光影在桌面缓缓移动，阳光柔和褪为蓝调黄昏，室内暖色吊灯渐次亮起，伴随轻柔的咖啡馆环境音。',
-            model: 'gflow-omni-1.2-flash',
+            model: isComfy ? 'comfyui-video' : 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'first_last_frames',
             aspectRatio: '16:9',
             resolution: '720p',
             duration: '8',
-            maxCredits: 30,
+            maxCredits: isComfy ? 0 : 30,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -209,7 +216,8 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           type: 'default',
         },
       ],
-    }),
+    };
+    },
   },
   {
     id: 'storyboard-film',
@@ -218,7 +226,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
     descriptionZh: '完整制片管线：关键帧生图 → 分镜视频 ×2 + Edge TTS 免费旁白 → 本地 FFmpeg 一键无积分成片。',
     descriptionEn: 'Full pipeline: keyframes → 2 video shots + free Edge TTS voiceover → credit-free FFmpeg assembly.',
     badge: '完整成片',
-    buildGraph: () => ({
+    buildGraph: (videoEngine = 'gflow') => {
+      const isComfy = videoEngine === 'comfyui';
+      return {
       version: 1,
       viewport: { x: 20, y: 20, zoom: 0.68 },
       nodes: [
@@ -286,17 +296,17 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 440, y: 40 },
           data: {
             nodeType: 'video',
-            title: '分镜 1 视频（Omni · 6 秒）',
+            title: isComfy ? '分镜 1 视频（MiniMax H3 · 6 秒）' : '分镜 1 视频（Omni · 6 秒）',
             subtitle: '开场航拍镜头',
             prompt:
               '画面中不要出现任何文字：无人机缓慢向前航拍，掠过晨雾缭绕的垂直花园生态城市，金色朝阳逐渐照亮玻璃塔楼，伴随轻柔微风环境音。',
-            model: 'gflow-omni-1.2-flash',
+            model: isComfy ? 'comfyui-video' : 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'first_frame',
             aspectRatio: '16:9',
             resolution: '720p',
             duration: '6',
-            maxCredits: 25,
+            maxCredits: isComfy ? 0 : 25,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -314,17 +324,17 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 440, y: 380 },
           data: {
             nodeType: 'video',
-            title: '分镜 2 视频（Veo Lite · 6 秒）',
+            title: isComfy ? '分镜 2 视频（MiniMax H3 · 6 秒）' : '分镜 2 视频（Veo Lite · 6 秒）',
             subtitle: '人物特写推进',
             prompt:
               '画面中不要出现任何文字：镜头轻柔前推至玻璃天桥上远眺的建筑师，微风拂动发丝与外套，日出光线在画面边缘形成柔和眩光，伴随轻柔微风声。',
-            model: 'gflow-veo-3.1-lite',
+            model: isComfy ? 'comfyui-video' : 'gflow-veo-3.1-lite',
             inputMode: 'generate',
             referenceMode: 'first_frame',
             aspectRatio: '16:9',
             resolution: '720p',
             duration: '6',
-            maxCredits: 15,
+            maxCredits: isComfy ? 0 : 15,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -441,7 +451,8 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           type: 'default',
         },
       ],
-    }),
+    };
+    },
   },
   {
     id: 'video-extend-edit',
@@ -450,7 +461,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
     descriptionZh: '上传或生成源视频后，一条分支做连续续写，另一条分支用 Omni 1.2 做风格重绘。',
     descriptionEn: 'Branch a source clip into continuous Video Extend and Omni 1.2 Video Edit.',
     badge: '续写 / 重绘',
-    buildGraph: () => ({
+    buildGraph: (videoEngine = 'gflow') => {
+      const isComfy = videoEngine === 'comfyui';
+      return {
       version: 1,
       viewport: { x: 60, y: 60, zoom: 0.8 },
       nodes: [
@@ -460,17 +473,17 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 60, y: 200 },
           data: {
             nodeType: 'video',
-            title: '源视频镜头',
+            title: isComfy ? '源视频镜头 · MiniMax H3' : '源视频镜头',
             subtitle: '可上传本地视频或直接生成',
             prompt:
               '画面中不要出现任何文字：一艘孤帆在日出时分平静如镜的高山湖面上缓缓滑行，背景是云雾缭绕的雪山峰峦，湖面呈现清晰的电影感倒影。',
-            model: 'gflow-omni-1.2-flash',
+            model: isComfy ? 'comfyui-video' : 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'auto',
             aspectRatio: '16:9',
             resolution: '720p',
             duration: '5',
-            maxCredits: 20,
+            maxCredits: isComfy ? 0 : 20,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -557,7 +570,8 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           type: 'default',
         },
       ],
-    }),
+    };
+    },
   },
   {
     id: 'viral-clone',
@@ -568,7 +582,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
     descriptionEn:
       'Paste a viral video URL or upload a local clip; AI analyzes hook, pacing, and shots, then builds a runnable clone workflow.',
     badge: '复制爆款',
-    buildGraph: () => ({
+    buildGraph: (videoEngine = 'gflow') => {
+      const isComfy = videoEngine === 'comfyui';
+      return {
       version: 1,
       viewport: { x: 60, y: 60, zoom: 0.85 },
       nodes: [
@@ -581,13 +597,13 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
             title: '参考爆款视频（链接或上传）',
             subtitle: '粘贴视频 URL 或上传本地文件',
             prompt: '',
-            model: 'gflow-omni-1.2-flash',
+            model: isComfy ? 'comfyui-video' : 'gflow-omni-1.2-flash',
             inputMode: 'upload',
             referenceMode: 'auto',
             aspectRatio: '9:16',
             resolution: '720p',
             duration: '8',
-            maxCredits: 30,
+            maxCredits: isComfy ? 0 : 30,
             video: null,
             videoHistory: [],
             selectedVideoIndex: 0,
@@ -666,19 +682,71 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           type: 'default',
         },
       ],
-    }),
+    };
+    },
   },
 ];
 
-export function listCanvasTemplateSummaries() {
-  return CANVAS_WORKFLOW_TEMPLATES.map((tpl) => ({
+function getCanvasTemplateSummary(
+  tpl: CanvasWorkflowTemplate,
+  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+) {
+  if (videoEngine === 'comfyui') {
+    if (tpl.id === 't2v-quick') {
+      return {
+        id: tpl.id,
+        nameZh: '快速文生视频（MiniMax H3）',
+        nameEn: 'Quick Text-to-Video (MiniMax H3)',
+        descriptionZh: '最简工作流：剧本创意笔记 → 本地隧道 ComfyUI MiniMax H3 一键出片（0 Flow 积分）。',
+        descriptionEn: 'Minimal flow: creative brief note → local tunnel ComfyUI MiniMax H3 clip (0 Flow credits).',
+        badge: tpl.badge,
+      };
+    }
+    if (tpl.id === 'i2v-first-last') {
+      return {
+        id: tpl.id,
+        nameZh: tpl.nameZh,
+        nameEn: tpl.nameEn,
+        descriptionZh: '先用免费额度 Nano Banana 3 生成并审定首帧与尾帧，再交由 ComfyUI MiniMax H3 首尾帧平滑过渡（0 Flow 积分）。',
+        descriptionEn: 'Generate start & end stills with Nano Banana 3, then animate between them with ComfyUI MiniMax H3.',
+        badge: tpl.badge,
+      };
+    }
+    if (tpl.id === 'storyboard-film') {
+      return {
+        id: tpl.id,
+        nameZh: tpl.nameZh,
+        nameEn: tpl.nameEn,
+        descriptionZh: '完整制片管线：关键帧生图 → MiniMax H3 分镜视频 ×2 + Edge TTS 免费旁白 → 本地 FFmpeg 一键无积分成片。',
+        descriptionEn: 'Full pipeline: keyframes → 2 MiniMax H3 video shots + free Edge TTS voiceover → credit-free FFmpeg assembly.',
+        badge: tpl.badge,
+      };
+    }
+  }
+  return {
     id: tpl.id,
     nameZh: tpl.nameZh,
     nameEn: tpl.nameEn,
     descriptionZh: tpl.descriptionZh,
     descriptionEn: tpl.descriptionEn,
     badge: tpl.badge,
-  }));
+  };
+}
+
+export function listCanvasTemplateSummaries(
+  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+) {
+  return CANVAS_WORKFLOW_TEMPLATES.map((tpl) =>
+    getCanvasTemplateSummary(tpl, videoEngine)
+  );
+}
+
+export function getCanvasTemplateSummaryById(
+  id: string,
+  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+) {
+  const tpl = getCanvasTemplateById(id);
+  return tpl ? getCanvasTemplateSummary(tpl, videoEngine) : null;
 }
 
 export function getCanvasTemplateById(id: string) {

@@ -1,5 +1,8 @@
 import type { GflowCharacter } from '@/lib/gflow/types';
-import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
+import {
+  normalizeCanvasVideoSettingsForModel,
+  syncVideoTextForEngine,
+} from '@/shared/lib/canvas/model-options';
 import {
   DEFAULT_CANVAS_ASSEMBLE_OPTIONS,
   createDefaultCanvasNodeData,
@@ -550,19 +553,25 @@ export function buildStoryboardCanvasSubgraph(
       duration: String(shot.durationSec),
     });
 
+    const isComfyVideo = plan.videoModel === 'comfyui-video';
+    const shotVideoTitle = isComfyVideo
+      ? `分镜${shot.index} 视频：${syncVideoTextForEngine(shot.title, 'comfyui')}（MiniMax H3 · ${shot.durationSec}秒）`
+      : `分镜${shot.index} 视频：${shot.title}（${shot.durationSec}秒）`;
+
     nodes.push({
       id: vidId,
       type: 'video',
       position: { x: vidX, y: rowY },
       data: {
         ...vidDefaults,
-        title: `分镜${shot.index} 视频：${shot.title}（${shot.durationSec}秒）`,
+        title: shotVideoTitle,
+        ...(isComfyVideo ? { subtitle: 'ComfyUI · MiniMax H3 · 首帧图生视频' } : {}),
         model: plan.videoModel,
         referenceMode: 'first_frame',
         aspectRatio: normVidSettings.aspectRatio,
         resolution: normVidSettings.resolution,
         duration: String(shot.durationSec),
-        maxCredits: 30,
+        maxCredits: isComfyVideo ? 0 : 30,
         prompt: hasVoiceover
           ? ensureAmbientOnlyVideoPrompt(shot.videoPrompt)
           : shot.videoPrompt,

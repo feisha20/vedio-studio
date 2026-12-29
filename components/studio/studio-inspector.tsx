@@ -56,6 +56,7 @@ import {
   getCanvasVideoResolutionOptions,
   normalizeCanvasImageSettingsForModel,
   normalizeCanvasVideoSettingsForModel,
+  syncVideoTextForEngine,
 } from '@/shared/lib/canvas/model-options';
 import type {
   ViralBreakdownAnalysis,
@@ -1894,9 +1895,37 @@ export function StudioInspector({
                           resolution: selectedNodeData.resolution,
                           duration: selectedNodeData.duration,
                         });
+                        const textTarget: 'gflow' | 'comfyui' | null =
+                          value === 'comfyui-video'
+                            ? 'comfyui'
+                            : value.startsWith('gflow-') &&
+                                value !== 'gflow-video-assemble'
+                              ? 'gflow'
+                              : null;
+                        const nextTitle = textTarget
+                          ? syncVideoTextForEngine(
+                              selectedNodeData.title,
+                              textTarget
+                            )
+                          : selectedNodeData.title;
+                        const nextSubtitle = textTarget
+                          ? syncVideoTextForEngine(
+                              selectedNodeData.subtitle,
+                              textTarget
+                            )
+                          : selectedNodeData.subtitle;
                         onUpdateNode(selectedNodeId, {
                           model: value,
                           ...normalized,
+                          ...(nextTitle !== selectedNodeData.title
+                            ? { title: nextTitle }
+                            : {}),
+                          ...(nextSubtitle !== selectedNodeData.subtitle
+                            ? { subtitle: nextSubtitle }
+                            : {}),
+                          ...(value === 'comfyui-video'
+                            ? { maxCredits: 0 }
+                            : {}),
                           ...(value === 'gflow-video-assemble'
                             ? { referenceMode: 'video_assemble' as const }
                             : {}),

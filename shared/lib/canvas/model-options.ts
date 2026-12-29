@@ -600,3 +600,26 @@ export function normalizeCanvasVideoSettingsForModel({
     ),
   };
 }
+
+export function getDefaultVideoModelForEngine(
+  engine?: 'gflow' | 'comfyui' | null
+): string {
+  return engine === 'comfyui' ? COMFYUI_VIDEO_MODEL : GFLOW_OMNI_FLASH_MODEL;
+}
+
+export function syncVideoTextForEngine(
+  text: string,
+  target: 'gflow' | 'comfyui'
+): string {
+  if (!text) return text;
+  if (target === 'comfyui') {
+    return text
+      .replace(/Google\s*Flow\s*[·・]?\s*Omni\s*1\.2\s*Flash/gi, 'ComfyUI · MiniMax H3')
+      .replace(/Omni\s*1\.2\s*Flash/gi, 'MiniMax H3')
+      .replace(/Veo\s*3\.1\s*Lite(?:\s*LP)?|Veo\s*Lite/gi, 'MiniMax H3')
+      .replace(/(?<![A-Za-z0-9_])Omni(?:\s*1\.2)?(?![A-Za-z0-9_])/gi, 'MiniMax H3');
+  }
+  return text
+    .replace(/ComfyUI\s*[·・]\s*MiniMax\s*H3/gi, 'Google Flow · Omni 1.2 Flash')
+    .replace(/MiniMax\s*H3|ComfyUI\s*视频/gi, 'Omni 1.2 Flash');
+}

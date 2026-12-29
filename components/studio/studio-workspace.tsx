@@ -45,6 +45,7 @@ import { toast } from 'sonner';
 
 import { StudioAiPanel } from '@/components/studio/studio-ai-panel';
 import { StudioComfyHud } from '@/components/studio/studio-comfy-hud';
+import { readProviderSettingsFromLocalStorage } from '@/components/provider-settings-dialog';
 import type {
   ComfyHardwareSnapshot,
   ComfyNodeProgress,
@@ -67,7 +68,10 @@ import {
   type CanvasAgentActionSummary,
 } from '@/shared/lib/canvas/agent-actions';
 import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
-import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
+import {
+  normalizeCanvasVideoSettingsForModel,
+  syncVideoTextForEngine,
+} from '@/shared/lib/canvas/model-options';
 import {
   buildErrorAwarePromptRepairInstruction,
   parsePromptRepairResponse,
@@ -244,6 +248,7 @@ function StudioWorkspaceInner({
   );
   const [agyLoading, setAgyLoading] = useState(false);
   const [videoEngine, setVideoEngine] = useState<'gflow' | 'comfyui'>('gflow');
+  const videoEngineRef = useRef<'gflow' | 'comfyui'>('gflow');
   const [comfyMonitorReconnectKey, setComfyMonitorReconnectKey] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showMinimap, setShowMinimap] = useState(false);
@@ -350,13 +355,19 @@ function StudioWorkspaceInner({
     }
   }, []);
 
+  useEffect(() => {
+    videoEngineRef.current = videoEngine;
+  }, [videoEngine]);
+
   const fetchVideoEngine = useCallback(async () => {
     try {
       const res = await fetch('/api/provider-settings', { cache: 'no-store' });
       const json = await res.json();
       if (json?.ok && json.settings?.videoEngine === 'comfyui') {
+        videoEngineRef.current = 'comfyui';
         setVideoEngine('comfyui');
       } else {
+        videoEngineRef.current = 'gflow';
         setVideoEngine('gflow');
       }
     } catch {
@@ -365,6 +376,11 @@ function StudioWorkspaceInner({
   }, []);
 
   useEffect(() => {
+    const localEngine = readProviderSettingsFromLocalStorage().videoEngine;
+    if (localEngine === 'comfyui') {
+      videoEngineRef.current = 'comfyui';
+      setVideoEngine('comfyui');
+    }
     void fetchAgyModels(false);
     void fetchVideoEngine();
   }, [fetchAgyModels, fetchVideoEngine]);
@@ -1436,6 +1452,7 @@ function StudioWorkspaceInner({
         selectedNodeId,
         flowProjectId,
         existingCharacters: characters,
+        defaultVideoEngine: videoEngine,
       });
 
       const didMutate =
@@ -1557,6 +1574,7 @@ function StudioWorkspaceInner({
       pushHistory,
       runQueueFromIndex,
       selectedNodeId,
+      videoEngine,
     ]
   );
 
@@ -1968,12 +1986,15 @@ function StudioWorkspaceInner({
         type === 'video' && videoEngine === 'comfyui'
           ? normalizeCanvasNodeData(type, {
               ...baseData,
+              title: '视频 · MiniMax H3',
+              subtitle: 'ComfyUI · MiniMax H3',
               model: 'comfyui-video',
+              maxCredits: 0,
               ...normalizeCanvasVideoSettingsForModel({
                 model: 'comfyui-video',
                 resolution: '720p',
                 aspectRatio: '16:9',
-                duration: '5',
+                duration: '8',
               }),
             })
           : baseData;
@@ -2012,7 +2033,13 @@ function StudioWorkspaceInner({
           ) {
             return node;
           }
-          if (d.model === targetModel) return node;
+          const nextTitle = syncVideoTextForEngine(d.title, target);
+          const nextSubtitle = syncVideoTextForEngine(d.subtitle, target);
+          const needsUpdate =
+            d.model !== targetModel ||
+            nextTitle !== d.title ||
+            nextSubtitle !== d.subtitle;
+          if (!needsUpdate) return node;
           changed += 1;
           const nextOpts = normalizeCanvasVideoSettingsForModel({
             model: targetModel,
@@ -2024,23 +2051,43 @@ function StudioWorkspaceInner({
             ...node,
             data: normalizeCanvasNodeData(node.type, {
               ...(node.data || {}),
+              title: nextTitle,
+              subtitle: nextSubtitle,
               model: targetModel,
               ...nextOpts,
-              ...(target === 'comfyui' ? { maxCredits: 0 } : {}),
+              maxCredits:
+                target === 'comfyui'
+                  ? 0
+                  : d.maxCredits === 0
+                    ? 30
+                    : d.maxCredits,
             }),
           };
         })
       );
+      const nextCanvasTitle = syncVideoTextForEngine(canvasTitle, target);
+      if (nextCanvasTitle !== canvasTitle) {
+        void fetch(`/api/canvas/${initialCanvas.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ title: nextCanvasTitle }),
+        })
+          .then((r) => r.json())
+          .then((j) => {
+            if (j.code === 0) setCanvasTitle(nextCanvasTitle);
+          })
+          .catch(() => undefined);
+      }
       if (changed > 0) {
         scheduleSave();
         toast.success(
-          `已将画布上 ${changed} 个 AI 视频节点切换为 ${target === 'comfyui' ? 'ComfyUI 视频（0 积分）' : 'Google Flow Omni 1.2 Flash'}`
+          `已将画布上 ${changed} 个 AI 视频节点切换为 ${target === 'comfyui' ? 'ComfyUI · MiniMax H3（0 积分）' : 'Google Flow Omni 1.2 Flash'}`
         );
       } else {
         toast.info('当前画布没有需要切换的视频节点');
       }
     },
-    [pushHistory, scheduleSave]
+    [canvasTitle, initialCanvas.id, pushHistory, scheduleSave]
   );
 
   const handleAddCharacterToCanvas = useCallback(
@@ -2573,7 +2620,15 @@ function StudioWorkspaceInner({
         onToggleAiPanel={() => setAiPanelOpen((v) => !v)}
         videoEngine={videoEngine}
         onSwitchCanvasVideoEngine={handleSwitchCanvasVideoEngine}
-        onSettingsSaved={() => {
+        onSettingsSaved={(saved) => {
+          if (
+            saved?.videoEngine &&
+            saved.videoEngine !== videoEngineRef.current
+          ) {
+            videoEngineRef.current = saved.videoEngine;
+            setVideoEngine(saved.videoEngine);
+            handleSwitchCanvasVideoEngine(saved.videoEngine);
+          }
           void fetchAgyModels(true);
           void fetchVideoEngine();
           setComfyMonitorReconnectKey((k) => k + 1);

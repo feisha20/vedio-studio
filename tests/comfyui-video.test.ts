@@ -6,6 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 
 import {
+  getCanvasTemplateById,
+  listCanvasTemplateSummaries,
+} from '../lib/canvas-templates';
+import {
   cancelComfyPrompt,
   COMFY_STUDIO_CLIENT_ID,
   downloadComfyOutput,
@@ -37,6 +41,14 @@ import {
   normalizeProviderSettings,
 } from '../lib/provider-settings';
 import { serializeProviderSettingsCookie } from '../lib/provider-settings-cookie';
+import {
+  applyCanvasAgentActions,
+  parseCanvasAgentResponse,
+} from '../shared/lib/canvas/agent-actions';
+import {
+  getDefaultVideoModelForEngine,
+  syncVideoTextForEngine,
+} from '../shared/lib/canvas/model-options';
 import {
   computePipelineExecutionPlan,
   selectNextPipelineDispatch,
@@ -679,5 +691,126 @@ test('downloadComfyOutput retries transient 503/socket errors and fails fast on 
     assert.equal(calls, 1);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('ComfyUI videoEngine automatically syncs template summaries, graphs, and titles to MiniMax H3', () => {
+  assert.equal(getDefaultVideoModelForEngine('comfyui'), 'comfyui-video');
+  assert.equal(getDefaultVideoModelForEngine('gflow'), 'gflow-omni-1.2-flash');
+
+  assert.equal(
+    syncVideoTextForEngine('主镜头 · Omni 1.2 Flash', 'comfyui'),
+    '主镜头 · MiniMax H3'
+  );
+  assert.equal(
+    syncVideoTextForEngine('分镜 1 视频（Omni · 6 秒）', 'comfyui'),
+    '分镜 1 视频（MiniMax H3 · 6 秒）'
+  );
+  assert.equal(
+    syncVideoTextForEngine('分镜 2 视频（Veo Lite · 6 秒）', 'comfyui'),
+    '分镜 2 视频（MiniMax H3 · 6 秒）'
+  );
+  assert.equal(
+    syncVideoTextForEngine('主镜头 · MiniMax H3', 'gflow'),
+    '主镜头 · Omni 1.2 Flash'
+  );
+  assert.equal(syncVideoTextForEngine('咖啡厅女孩', 'comfyui'), '咖啡厅女孩');
+
+  const summaries = listCanvasTemplateSummaries('comfyui');
+  const quickSummary = summaries.find((s) => s.id === 't2v-quick');
+  assert.equal(quickSummary?.nameZh, '快速文生视频（MiniMax H3）');
+  assert.match(quickSummary?.descriptionZh || '', /MiniMax H3/);
+
+  const quickGraph = getCanvasTemplateById('t2v-quick')!.buildGraph('comfyui');
+  const mainVid = quickGraph.nodes.find((n) => n.id === 'video-main');
+  assert.equal(mainVid?.data?.title, '主镜头 · MiniMax H3');
+  assert.equal(mainVid?.data?.model, 'comfyui-video');
+  assert.equal(mainVid?.data?.maxCredits, 0);
+
+  const i2vGraph = getCanvasTemplateById('i2v-first-last')!.buildGraph('comfyui');
+  const transVid = i2vGraph.nodes.find((n) => n.id === 'video-transition');
+  assert.equal(transVid?.data?.model, 'comfyui-video');
+  assert.match(String(transVid?.data?.title || ''), /MiniMax H3/);
+
+  const sbGraph = getCanvasTemplateById('storyboard-film')!.buildGraph('comfyui');
+  const shot1 = sbGraph.nodes.find((n) => n.id === 'video-shot1');
+  const shot2 = sbGraph.nodes.find((n) => n.id === 'video-shot2');
+  assert.equal(shot1?.data?.model, 'comfyui-video');
+  assert.equal(shot2?.data?.model, 'comfyui-video');
+  assert.equal(shot1?.data?.title, '分镜 1 视频（MiniMax H3 · 6 秒）');
+  assert.equal(shot2?.data?.title, '分镜 2 视频（MiniMax H3 · 6 秒）');
+});
+
+test('AI Director defaults add_node and expand_storyboard to ComfyUI MiniMax H3 unless user requests Omni/Veo', () => {
+  const aiJson = JSON.stringify({
+    reply: '已添加视频节点并拆镜',
+    actions: [
+      {
+        type: 'add_node',
+        nodeType: 'video',
+        title: '主镜头 · Omni 1.2 Flash',
+        prompt: '画面中不要出现任何文字：午后咖啡厅',
+      },
+      {
+        type: 'expand_storyboard',
+        plan: {
+          title: '咖啡厅短片',
+          visualStyle: '电影感',
+          logline: '安静下午',
+          voiceoverText: '',
+          aspectRatio: '16:9',
+          videoModel: 'gflow-omni-1.2-flash',
+          characters: [],
+          shots: [
+            {
+              index: 1,
+              title: '窗边喝咖啡',
+              summary: '女生喝咖啡',
+              camera: '缓慢推进',
+              durationSec: 6,
+              characters: [],
+              imagePrompt: '画面中不要出现任何文字：女生喝咖啡',
+              videoPrompt: '画面中不要出现任何文字：女生喝咖啡运镜',
+            },
+          ],
+        },
+      },
+    ],
+  });
+
+  const parsedComfy = parseCanvasAgentResponse(aiJson, {
+    defaultVideoModel: 'comfyui-video',
+    userMessage: '帮我加个视频镜头并拆解咖啡厅短片',
+  });
+  assert.equal(parsedComfy.actions[0]?.type, 'add_node');
+  if (parsedComfy.actions[0]?.type === 'add_node') {
+    assert.equal(parsedComfy.actions[0].model, 'comfyui-video');
+    assert.equal(parsedComfy.actions[0].title, '主镜头 · MiniMax H3');
+    assert.equal(parsedComfy.actions[0].maxCredits, 0);
+  }
+  assert.equal(parsedComfy.actions[1]?.type, 'expand_storyboard');
+  if (parsedComfy.actions[1]?.type === 'expand_storyboard') {
+    assert.equal(parsedComfy.actions[1].plan.videoModel, 'comfyui-video');
+  }
+
+  const applied = applyCanvasAgentActions(
+    { version: 1, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    parsedComfy.actions,
+    { defaultVideoEngine: 'comfyui' }
+  );
+  const vidNodes = applied.graph.nodes.filter((n) => n.type === 'video' && n.data?.referenceMode !== 'video_assemble');
+  assert.ok(vidNodes.length >= 2);
+  for (const v of vidNodes) {
+    assert.equal(v.data?.model, 'comfyui-video');
+    assert.equal(v.data?.maxCredits, 0);
+    assert.match(String(v.data?.title || ''), /MiniMax H3/);
+  }
+
+  const parsedExplicitFlow = parseCanvasAgentResponse(aiJson, {
+    defaultVideoModel: 'comfyui-video',
+    userMessage: '这个镜头请用 Omni 1.2 Flash 生成',
+  });
+  if (parsedExplicitFlow.actions[1]?.type === 'expand_storyboard') {
+    assert.equal(parsedExplicitFlow.actions[1].plan.videoModel, 'gflow-omni-1.2-flash');
   }
 });

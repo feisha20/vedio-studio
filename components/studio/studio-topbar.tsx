@@ -29,6 +29,7 @@ import { toast } from 'sonner';
 
 import { ProviderSettingsDialog } from '@/components/provider-settings-dialog';
 import { Link } from '@/i18n/navigation';
+import type { ProviderSettings } from '@/lib/types';
 import type {
   GflowCharacter,
   GflowProjectSummary,
@@ -94,7 +95,7 @@ interface StudioTopbarProps {
   onToggleAiPanel?: () => void;
   videoEngine?: 'gflow' | 'comfyui';
   onSwitchCanvasVideoEngine?: (engine: 'gflow' | 'comfyui') => void;
-  onSettingsSaved?: () => void;
+  onSettingsSaved?: (settings?: ProviderSettings) => void;
 }
 
 const STUDIO_STDIO_MCP_SNIPPET = JSON.stringify(
@@ -1367,9 +1368,9 @@ export function StudioTopbar({
       <ProviderSettingsDialog
         open={isSettingsOpen}
         onOpenChange={setIsSettingsOpen}
-        onSaved={() => {
+        onSaved={(saved) => {
           void fetchStatus(false, true);
-          onSettingsSaved?.();
+          onSettingsSaved?.(saved);
         }}
       />
     </>

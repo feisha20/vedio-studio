@@ -1,7 +1,9 @@
 import {
   getCanvasTemplateById,
+  getCanvasTemplateSummaryById,
   listCanvasTemplateSummaries,
 } from '@/lib/canvas-templates';
+import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import { respData, respErr } from '@/shared/lib/resp';
 import { createLocalCanvasDocument } from '@/shared/models/local-canvas-store';
 
@@ -9,7 +11,11 @@ export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
 
 export async function GET() {
-  return respData({ templates: listCanvasTemplateSummaries() });
+  const settings = await readProviderSettingsFromCookie();
+  return respData({
+    templates: listCanvasTemplateSummaries(settings.videoEngine),
+    videoEngine: settings.videoEngine,
+  });
 }
 
 export async function POST(request: Request) {
@@ -26,10 +32,16 @@ export async function POST(request: Request) {
       return respErr(`Template not found: ${templateId}`);
     }
 
+    const settings = await readProviderSettingsFromCookie();
+    const summary = getCanvasTemplateSummaryById(
+      templateId,
+      settings.videoEngine
+    );
+
     const canvas = await createLocalCanvasDocument(
-      body.title?.trim() || template.nameZh,
+      body.title?.trim() || summary?.nameZh || template.nameZh,
       {
-        graph: template.buildGraph(),
+        graph: template.buildGraph(settings.videoEngine),
         flowProjectId: body.flowProjectId || null,
         flowProjectTitle: body.flowProjectTitle || null,
       }
