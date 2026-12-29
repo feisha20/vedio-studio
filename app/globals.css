@@ -1,119 +1,166 @@
 @import "tailwindcss";
 
+@theme inline {
+  --color-background: #ffffff;
+  --color-foreground: #0f172a;
+  --color-card: #ffffff;
+  --color-card-foreground: #0f172a;
+  --color-popover: #ffffff;
+  --color-popover-foreground: #0f172a;
+  --color-primary: #4f46e5;
+  --color-primary-foreground: #ffffff;
+  --color-secondary: #f1f5f9;
+  --color-secondary-foreground: #0f172a;
+  --color-muted: #f1f5f9;
+  --color-muted-foreground: #475569;
+  --color-accent: #eef2ff;
+  --color-accent-foreground: #312e81;
+  --color-destructive: #dc2626;
+  --color-destructive-foreground: #ffffff;
+  --color-border: #e2e8f0;
+  --color-input: #cbd5e1;
+  --color-ring: #4f46e5;
+}
+
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  --studio-canvas-bg: #f4f6f9;
+  --studio-dot-color: #cbd5e1;
+  --scrollbar-thumb: #808fa3;
+  --scrollbar-track: transparent;
 }
 
-* {
-  box-sizing: border-box;
+@layer base {
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body {
+    margin: 0;
+    min-height: 100%;
+    overflow-x: hidden;
+    width: 100%;
+    background: #f8fafc;
+    color: #0f172a;
+    font-family:
+      Inter,
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "PingFang SC",
+      "Hiragino Sans GB",
+      "Microsoft YaHei",
+      "Segoe UI",
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+
+  :where(a:any-link, button, input, select, textarea, [role="tab"]):focus-visible {
+    outline: 2px solid #4f46e5;
+    outline-offset: 2px;
+  }
 }
 
-html,
-body {
-  margin: 0;
-  min-height: 100%;
-  overflow-x: hidden;
-  width: 100%;
-  background: #0b0d10;
-  color: #f3f4f6;
-  font-family:
-    Inter,
-    ui-sans-serif,
-    system-ui,
-    -apple-system,
-    BlinkMacSystemFont,
-    "Segoe UI",
-    sans-serif;
+/* Standard thin light scrollbars with legacy WebKit fallback */
+.studio-scroll {
+  --scrollbar-thumb: #808fa3;
+  --scrollbar-track: transparent;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  scrollbar-width: thin;
 }
 
-button,
-input,
-select,
-textarea {
-  font: inherit;
+@supports not (scrollbar-color: auto) {
+  .studio-scroll {
+    scrollbar-width: auto;
+  }
+
+  .studio-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .studio-scroll::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 9999px;
+  }
+
+  .studio-scroll::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
 }
 
+/* Light-mode React Flow studio styling */
 .react-flow__attribution {
   display: none;
 }
 
-.landing-hero-grid {
-  background-image:
-    linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
-  background-size: 40px 40px;
-  mask-image: radial-gradient(ellipse at center, black 38%, transparent 78%);
+.react-flow__node {
+  cursor: pointer;
 }
 
-.landing-canvas-grid {
-  background-image: radial-gradient(rgba(255, 255, 255, 0.15) 1px, transparent 1px);
-  background-size: 20px 20px;
-  scrollbar-width: none;
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #ffffff;
+  background: #94a3b8;
+  transition: transform 0.12s ease, background-color 0.12s ease;
 }
 
-.landing-canvas-grid::-webkit-scrollbar {
-  display: none;
+.react-flow__handle:hover,
+.react-flow__handle.connectingto,
+.react-flow__handle.valid {
+  background: #4f46e5;
+  transform: scale(1.25);
 }
 
-.landing-glow-button {
-  position: relative;
+.react-flow__edge-path {
+  stroke: #94a3b8;
+  stroke-width: 1.75;
 }
 
-.landing-glow-button::before {
-  background: linear-gradient(45deg, #7c3aed, #2563eb, #ec4899);
-  border-radius: inherit;
-  content: "";
-  filter: blur(10px);
-  inset: -2px;
-  opacity: 0;
-  position: absolute;
-  transition: opacity 0.25s ease;
-  z-index: -1;
+.react-flow__edge.selected .react-flow__edge-path,
+.react-flow__edge:hover .react-flow__edge-path {
+  stroke: #4f46e5;
+  stroke-width: 2.25;
 }
 
-.landing-glow-button:hover::before {
-  opacity: 0.62;
+.react-flow__connection-path {
+  stroke: #4f46e5;
+  stroke-width: 2;
+  stroke-dasharray: 4 3;
 }
 
-.landing-marquee {
-  animation: landing-marquee 30s linear infinite;
+.react-flow__selection {
+  background: rgba(79, 70, 229, 0.08);
+  border: 1px solid rgba(79, 70, 229, 0.45);
 }
 
-.landing-fade-up {
-  animation: landing-fade-up 0.8s ease-out forwards;
-  opacity: 0;
+.react-flow__minimap {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06);
+  overflow: hidden;
 }
 
-.landing-delay-100 {
-  animation-delay: 100ms;
-}
-
-.landing-delay-200 {
-  animation-delay: 200ms;
-}
-
-.landing-delay-300 {
-  animation-delay: 300ms;
-}
-
-@keyframes landing-marquee {
-  0% {
-    transform: translateX(0);
+@media (forced-colors: active) {
+  .react-flow__handle,
+  .studio-panel-surface,
+  .studio-node-card {
+    border: 1px solid CanvasText;
   }
 
-  100% {
-    transform: translateX(-50%);
-  }
-}
-
-@keyframes landing-fade-up {
-  0% {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
+  :where(a:any-link, button, input, select, textarea, [role="tab"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }

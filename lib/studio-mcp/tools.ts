@@ -119,7 +119,7 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
       const title =
         (typeof args.title === 'string' && args.title.trim()) ||
         template?.nameZh ||
-        'Untitled Video Canvas';
+        '未命名视频画布';
       const canvas = await createLocalCanvasDocument(title, {
         graph: template ? template.buildGraph() : undefined,
         flowProjectId:

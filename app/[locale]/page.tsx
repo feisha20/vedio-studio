@@ -5,14 +5,14 @@ import { resolveAppLocale } from '@/config/locale';
 
 const metadataByLocale = {
   en: {
-    title: 'Open Canvas - Open-Source BYOK AI Workflow Canvas',
+    title: 'Google Flow 视频工作台',
     description:
-      'Build AI workflows with your own OpenRouter, Replicate, or Cyberbara keys. Open Canvas is free, open source, and self-hostable.',
+      '基于 Open Canvas 与 gflow CLI/MCP 的浅色紧凑 Google Flow 视频创作工作台。',
   },
   zh: {
-    title: 'Open Canvas - 开源 BYOK AI 工作流画布',
+    title: 'Google Flow 视频工作台',
     description:
-      '使用你自己的 OpenRouter、Replicate 或 Cyberbara Key 构建 AI 工作流。Open Canvas 免费、开源，并支持自托管。',
+      '基于 Open Canvas 与 gflow CLI/MCP 的浅色紧凑 Google Flow 视频创作工作台。',
   },
 };
 
@@ -28,25 +28,6 @@ export async function generateMetadata({
   return {
     title: metadata.title,
     description: metadata.description,
-    alternates: {
-      canonical: locale === 'zh' ? '/zh' : '/',
-      languages: {
-        en: '/',
-        zh: '/zh',
-      },
-    },
-    openGraph: {
-      title: metadata.title,
-      description: metadata.description,
-      url:
-        locale === 'zh'
-          ? 'https://open-canvas.cyberbara.com/zh'
-          : 'https://open-canvas.cyberbara.com',
-    },
-    twitter: {
-      title: metadata.title,
-      description: metadata.description,
-    },
   };
 }
 

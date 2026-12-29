@@ -13,11 +13,11 @@ export interface CanvasWorkflowTemplate {
 export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
   {
     id: 't2v-quick',
-    nameZh: '快速文生视频 (Omni 1.2 Flash)',
+    nameZh: '快速文生视频（Omni 1.2 Flash）',
     nameEn: 'Quick Text-to-Video (Omni 1.2 Flash)',
     descriptionZh: '最简工作流：剧本创意笔记 → Google Flow Omni 1.2 Flash 一键出片（支持 3–15 秒）。',
     descriptionEn: 'Minimal flow: creative brief note → Google Flow Omni 1.2 Flash clip (3–15s).',
-    badge: 'T2V',
+    badge: '文生视频',
     buildGraph: () => ({
       version: 1,
       viewport: { x: 80, y: 80, zoom: 0.9 },
@@ -49,9 +49,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           data: {
             nodeType: 'video',
             title: '主镜头 · Omni 1.2 Flash',
-            subtitle: '文生视频 16:9 / 8s',
+            subtitle: '文生视频 16:9 · 8 秒',
             prompt:
-              'NO TEXT IN THE IMAGE: slow low-angle tracking shot through a rain-soaked cyberpunk alley at night, glowing cyan and magenta neon signs reflecting in puddles, drifting steam from street vents, cinematic 35mm anamorphic lens, subtle rain and distant city ambience.',
+              '画面中不要出现任何文字：低机位缓慢跟拍雨夜赛博朋克小巷，青色与洋红霓虹灯牌倒映在积水路面，街边通风口飘起缕缕蒸汽，35mm 电影变形宽银幕质感，伴随细雨与远处城市环境音。',
             model: 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'auto',
@@ -85,11 +85,11 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
   },
   {
     id: 'i2v-first-last',
-    nameZh: '首尾帧转场短片 (Nano Banana 3 → Omni)',
+    nameZh: '首尾帧转场短片（生图→转场）',
     nameEn: 'First/Last Frame Transition',
     descriptionZh: '先用免费额度 Nano Banana 3 生成并审定首帧与尾帧，再交由 Omni 首尾帧平滑过渡。',
     descriptionEn: 'Generate start & end stills with Nano Banana 3, then animate between them with Omni.',
-    badge: 'I2V 首尾帧',
+    badge: '首尾帧转场',
     buildGraph: () => ({
       version: 1,
       viewport: { x: 40, y: 40, zoom: 0.82 },
@@ -100,10 +100,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 60, y: 60 },
           data: {
             nodeType: 'image',
-            title: '首帧关键画 (Nano Banana 3)',
+            title: '首帧关键画（Nano Banana 3）',
             subtitle: '镜头起点',
             prompt:
-              'NO TEXT IN THE IMAGE: cozy sunlit coffee shop window seat at dawn, steaming ceramic latte cup on a wooden table, warm golden hour light rays, photorealistic editorial photography, 16:9.',
+              '画面中不要出现任何文字：清晨阳光洒入温馨咖啡馆窗边座位，木桌上放着一杯冒着热气的陶瓷拿铁，金色晨光穿过窗棂，写实杂志摄影质感，16:9 宽屏构图。',
             model: 'gflow-nano-banana-3',
             inputMode: 'generate',
             sceneMode: 'text-to-image',
@@ -130,10 +130,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 60, y: 420 },
           data: {
             nodeType: 'image',
-            title: '尾帧关键画 (Nano Banana 3)',
+            title: '尾帧关键画（Nano Banana 3）',
             subtitle: '镜头终点',
             prompt:
-              'NO TEXT IN THE IMAGE: same cozy coffee shop window seat at twilight blue hour, warm pendant lamps glowing inside, deep indigo sky outside the window, finished latte cup with gentle warm reflections, photorealistic editorial photography, 16:9.',
+              '画面中不要出现任何文字：同一处温馨咖啡馆窗边座位来到蓝调暮色时分，室内温暖吊灯亮起，窗外是深靛蓝夜空，木桌上的拿铁已喝完并映着柔和暖光，写实杂志摄影质感，16:9 宽屏构图。',
             model: 'gflow-nano-banana-3',
             inputMode: 'generate',
             sceneMode: 'auto',
@@ -161,9 +161,9 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           data: {
             nodeType: 'video',
             title: '首尾帧延时转场视频',
-            subtitle: 'Dawn → Twilight (8s)',
+            subtitle: '清晨 → 暮色（8 秒）',
             prompt:
-              'NO TEXT IN THE IMAGE: smooth cinematic time-lapse from dawn to twilight over the same coffee cup on the wooden table, shadows sweep across the surface, sunlight softens into blue hour, warm pendant lights turn on softly, gentle cafe room tone.',
+              '画面中不要出现任何文字：以同一木桌上的拿铁咖啡为主体，呈现从清晨到暮色的电影感平滑延时过渡，光影在桌面缓缓移动，阳光柔和褪为蓝调黄昏，室内暖色吊灯渐次亮起，伴随轻柔的咖啡馆环境音。',
             model: 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'first_last_frames',
@@ -213,7 +213,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
   },
   {
     id: 'storyboard-film',
-    nameZh: '多镜头分镜成片 (生图→双镜头→配音→拼接)',
+    nameZh: '多镜头分镜成片（生图→双镜头→配音→拼接）',
     nameEn: 'Multi-Shot Film + TTS + Assembly',
     descriptionZh: '完整制片管线：关键帧生图 → 分镜视频 ×2 + Edge TTS 免费旁白 → 本地 FFmpeg 一键无积分成片。',
     descriptionEn: 'Full pipeline: keyframes → 2 video shots + free Edge TTS voiceover → credit-free FFmpeg assembly.',
@@ -231,7 +231,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
             title: '分镜 1 关键帧',
             subtitle: '开场远景',
             prompt:
-              'NO TEXT IN THE IMAGE: aerial wide establishing shot of a futuristic eco-city wrapped in lush vertical gardens above drifting morning clouds, warm sunrise, sleek white architecture, ultra detailed cinema still, 16:9.',
+              '画面中不要出现任何文字：航拍广角建立镜头，被茂密垂直花园包裹的未来生态城市矗立在晨雾云海之上，温暖日出光线洒在流线型白色建筑群上，电影级超清静帧，16:9 宽屏。',
             model: 'gflow-nano-banana-3',
             inputMode: 'generate',
             sceneMode: 'text-to-image',
@@ -260,7 +260,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
             title: '分镜 2 关键帧',
             subtitle: '人物近景',
             prompt:
-              'NO TEXT IN THE IMAGE: medium shot of an architect standing on a glass skybridge overlooking the green vertical city towers at sunrise, calm confident expression, soft wind moving coat, warm rim lighting, cinema still, 16:9.',
+              '画面中不要出现任何文字：中景镜头，一名建筑师站在玻璃天桥上俯瞰日出中的绿色垂直生态城市塔楼，神情从容自信，微风轻拂大衣衣角，温暖逆光轮廓光，电影级静帧，16:9 宽屏。',
             model: 'gflow-nano-banana-3',
             inputMode: 'generate',
             sceneMode: 'auto',
@@ -286,10 +286,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 440, y: 40 },
           data: {
             nodeType: 'video',
-            title: '分镜 1 视频 (Omni 6s)',
+            title: '分镜 1 视频（Omni · 6 秒）',
             subtitle: '开场航拍镜头',
             prompt:
-              'NO TEXT IN THE IMAGE: slow forward aerial drone shot gliding above the misty vertical-garden eco-city as golden sunlight breaks across the glass towers, subtle breeze ambience.',
+              '画面中不要出现任何文字：无人机缓慢向前航拍，掠过晨雾缭绕的垂直花园生态城市，金色朝阳逐渐照亮玻璃塔楼，伴随轻柔微风环境音。',
             model: 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'first_frame',
@@ -314,10 +314,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 440, y: 380 },
           data: {
             nodeType: 'video',
-            title: '分镜 2 视频 (Veo Lite 6s)',
+            title: '分镜 2 视频（Veo Lite · 6 秒）',
             subtitle: '人物特写推进',
             prompt:
-              'NO TEXT IN THE IMAGE: gentle camera push-in toward the architect looking out from the glass skybridge, subtle wind in hair and jacket, sunrise lens flare, soft ambient wind.',
+              '画面中不要出现任何文字：镜头轻柔前推至玻璃天桥上远眺的建筑师，微风拂动发丝与外套，日出光线在画面边缘形成柔和眩光，伴随轻柔微风声。',
             model: 'gflow-veo-3.1-lite',
             inputMode: 'generate',
             referenceMode: 'first_frame',
@@ -342,7 +342,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 440, y: 700 },
           data: {
             nodeType: 'audio',
-            title: '旁白配音 (Edge TTS 免费)',
+            title: '旁白配音（Edge TTS 免费）',
             subtitle: '中文旁白自动混音闪避',
             prompt:
               '清晨的阳光穿过云层，这座会呼吸的未来之城正在缓缓苏醒。每一束光，都在描绘人与自然共生的新篇章。',
@@ -369,7 +369,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 880, y: 300 },
           data: {
             nodeType: 'video',
-            title: '最终成片拼接 (免积分)',
+            title: '最终成片拼接（免积分）',
             subtitle: 'FFmpeg 多轨合成',
             prompt: '将上游分镜视频按顺序拼接，并自动压低环境音叠加上游旁白配音。',
             model: 'gflow-video-assemble',
@@ -445,11 +445,11 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
   },
   {
     id: 'video-extend-edit',
-    nameZh: '视频续写与风格重绘 (Extend / Edit)',
+    nameZh: '视频续写与风格重绘',
     nameEn: 'Video Extend & Style Edit',
-    descriptionZh: '上传或生成源视频后，一条分支用 Video Extend 连续续写，另一条分支用 Omni 1.2 做风格重绘。',
+    descriptionZh: '上传或生成源视频后，一条分支做连续续写，另一条分支用 Omni 1.2 做风格重绘。',
     descriptionEn: 'Branch a source clip into continuous Video Extend and Omni 1.2 Video Edit.',
-    badge: 'Extend / Edit',
+    badge: '续写 / 重绘',
     buildGraph: () => ({
       version: 1,
       viewport: { x: 60, y: 60, zoom: 0.8 },
@@ -463,7 +463,7 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
             title: '源视频镜头',
             subtitle: '可上传本地视频或直接生成',
             prompt:
-              'NO TEXT IN THE IMAGE: a lone sailboat gliding calmly across mirror-still alpine lake at sunrise, misty mountain peaks behind, crisp cinematic reflection.',
+              '画面中不要出现任何文字：一艘孤帆在日出时分平静如镜的高山湖面上缓缓滑行，背景是云雾缭绕的雪山峰峦，湖面呈现清晰的电影感倒影。',
             model: 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'auto',
@@ -488,10 +488,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 500, y: 40 },
           data: {
             nodeType: 'video',
-            title: '续写镜头 (Video Extend)',
+            title: '续写镜头（无缝延长）',
             subtitle: '无缝延长 5 秒',
             prompt:
-              'Continue smoothly as a gentle morning breeze fills the sail, creating delicate ripples across the golden reflection while birds glide past the peaks.',
+              '画面自然衔接延续，清晨微风轻拂鼓起船帆，在金色倒影的湖面上漾起细腻涟漪，几只飞鸟从远方雪山前掠过。',
             model: 'gflow-omni-1.2-flash',
             inputMode: 'generate',
             referenceMode: 'video_extend',
@@ -516,10 +516,10 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
           position: { x: 500, y: 380 },
           data: {
             nodeType: 'video',
-            title: '风格重绘 (Omni 1.2 Edit)',
+            title: '风格重绘（Omni 1.2 重绘）',
             subtitle: '水彩/动画风格转换',
             prompt:
-              'Transform the scene into a hand-painted watercolor anime film aesthetic while preserving exact sailboat movement and mountain composition.',
+              '将整个画面转换为手绘水彩动画电影风格，完整保留帆船的运动轨迹与远方雪山构图。',
             model: 'gflow-omni-1.2',
             inputMode: 'generate',
             referenceMode: 'video_edit',

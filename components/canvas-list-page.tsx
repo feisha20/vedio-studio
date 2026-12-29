@@ -1,28 +1,34 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Clock3,
   FilePenLine,
+  FolderKanban,
   MoreHorizontal,
   Plus,
+  Search,
   Settings,
+  Sparkles,
   Trash2,
   Type,
   Upload,
-  WandSparkles,
   Workflow,
 } from 'lucide-react';
-import { useLocale } from 'next-intl';
 import { toast } from 'sonner';
 
-import { importCanvasFromJsonFile } from '@/lib/canvas-json';
+import {
+  ONBOARDING_LOCAL_STORAGE_KEY,
+  OnboardingWizard,
+  ProviderSettingsDialog,
+  readProviderSettingsFromLocalStorage,
+} from '@/components/provider-settings-dialog';
 import { Link, useRouter } from '@/i18n/navigation';
+import { importCanvasFromJsonFile } from '@/lib/canvas-json';
+import type { GflowStatusSnapshot } from '@/lib/gflow/types';
 import { LazyVideo } from '@/shared/blocks/common/lazy-video';
-import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
-import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,69 +36,36 @@ import {
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu';
 import { Input } from '@/shared/components/ui/input';
-import {
-  ONBOARDING_LOCAL_STORAGE_KEY,
-  OnboardingWizard,
-  ProviderSettingsDialog,
-  readProviderSettingsFromLocalStorage,
-} from '@/components/provider-settings-dialog';
 import type {
   CanvasDocumentSummary,
   CanvasPreviewSummary,
 } from '@/shared/lib/canvas/types';
-import {
-  canvasT,
-  localizeCanvasTitle,
-} from '@/shared/lib/canvas/i18n';
-import { useCanvasTranslations } from '@/shared/lib/canvas/use-canvas-translations';
+import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 
-function formatRelativeDate(
-  value: string | null,
-  t: ReturnType<typeof useCanvasTranslations>,
-  locale: string
-) {
-  if (!value) {
-    return canvasT(t, 'list.justNow');
-  }
-
+function formatRelativeDate(value: string | null) {
+  if (!value) return '刚刚';
   const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return canvasT(t, 'list.justNow');
-  }
+  if (Number.isNaN(date.getTime())) return '刚刚';
 
   const diffMs = Date.now() - date.getTime();
-  const minuteMs = 60 * 1000;
-  const hourMs = 60 * minuteMs;
-  const dayMs = 24 * hourMs;
+  const min = 60 * 1000;
+  const hour = 60 * min;
+  const day = 24 * hour;
 
-  if (diffMs < minuteMs) {
-    return canvasT(t, 'list.justNow');
-  }
+  if (diffMs < min) return '刚刚';
+  if (diffMs < hour) return `${Math.max(1, Math.floor(diffMs / min))} 分钟前`;
+  if (diffMs < day) return `${Math.max(1, Math.floor(diffMs / hour))} 小时前`;
 
-  if (diffMs < hourMs) {
-    return canvasT(t, 'list.minutesAgo', {
-      count: Math.max(1, Math.floor(diffMs / minuteMs)),
-    });
-  }
-
-  if (diffMs < dayMs) {
-    return canvasT(t, 'list.hoursAgo', {
-      count: Math.max(1, Math.floor(diffMs / hourMs)),
-    });
-  }
-
-  return date.toLocaleDateString(locale === 'zh' ? 'zh-CN' : 'en', {
+  return date.toLocaleDateString('zh-CN', {
     month: 'short',
     day: 'numeric',
-    year:
-      date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
   });
 }
 
 function renderCanvasHero(canvas: {
   title: string;
   preview: CanvasPreviewSummary;
-}, t: ReturnType<typeof useCanvasTranslations>) {
+}) {
   if (
     canvas.preview.heroMedia?.url &&
     canvas.preview.heroNodeType === 'image'
@@ -124,9 +97,9 @@ function renderCanvasHero(canvas: {
 
   if (canvas.preview.textSnippet) {
     return (
-      <div className="flex h-full flex-col justify-between bg-[radial-gradient(circle_at_top_left,rgba(255,255,255,0.14),transparent_55%),linear-gradient(180deg,#171717_0%,#070707_100%)] p-5 text-white">
-        <Type className="size-5 text-white/45" />
-        <p className="line-clamp-4 text-sm leading-6 text-white/75">
+      <div className="flex h-full flex-col justify-between bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:14px_14px] bg-slate-50 p-3.5 text-slate-700">
+        <Type className="size-4 text-slate-400" aria-hidden="true" />
+        <p className="line-clamp-3 rounded-md border border-slate-200 bg-white/90 px-2.5 py-2 text-[11px] leading-4 text-slate-700">
           {canvas.preview.textSnippet}
         </p>
       </div>
@@ -134,17 +107,19 @@ function renderCanvasHero(canvas: {
   }
 
   return (
-    <div className="flex h-full flex-col justify-between bg-[radial-gradient(circle_at_top_left,rgba(255,255,255,0.14),transparent_55%),linear-gradient(180deg,#171717_0%,#070707_100%)] p-5 text-white">
-      <Workflow className="size-5 text-white/45" />
-      <div className="space-y-2">
-        <p className="text-sm font-medium text-white/85">{canvas.title}</p>
-        <p className="text-sm text-white/55">
-          {canvasT(t, 'list.heroDescription')}
-        </p>
-      </div>
+    <div className="flex h-full flex-col items-center justify-center gap-1.5 bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] [background-size:14px_14px] bg-slate-50 text-slate-400">
+      <Workflow className="size-5" aria-hidden="true" />
+      <span className="text-[11px] text-slate-500">空白工作流画布</span>
     </div>
   );
 }
+
+const BADGE_TONE_BY_ID: Record<string, string> = {
+  't2v-quick': 'border-indigo-200 bg-indigo-50 text-indigo-700',
+  'i2v-first-last': 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  'storyboard-film': 'border-amber-200 bg-amber-50 text-amber-800',
+  'video-extend-edit': 'border-rose-200 bg-rose-50 text-rose-700',
+};
 
 export function CanvasListPage({
   initialCanvases,
@@ -152,9 +127,8 @@ export function CanvasListPage({
   initialCanvases: CanvasDocumentSummary[];
 }) {
   const router = useRouter();
-  const locale = useLocale();
-  const t = useCanvasTranslations();
   const [canvases, setCanvases] = useState(initialCanvases);
+  const [query, setQuery] = useState('');
   const [isCreating, setIsCreating] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -164,6 +138,7 @@ export function CanvasListPage({
   const [creatingTemplateId, setCreatingTemplateId] = useState<string | null>(
     null
   );
+  const [status, setStatus] = useState<GflowStatusSnapshot | null>(null);
   const [templates, setTemplates] = useState<
     Array<{
       id: string;
@@ -185,7 +160,66 @@ export function CanvasListPage({
         }
       })
       .catch(() => undefined);
+
+    void fetch('/api/gflow/status?includeCredits=0', { cache: 'no-store' })
+      .then((res) => res.json())
+      .then((json) => {
+        if (json.code === 0 && json.data?.status) {
+          setStatus(json.data.status as GflowStatusSnapshot);
+        }
+      })
+      .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    const onboardingState = window.localStorage.getItem(
+      ONBOARDING_LOCAL_STORAGE_KEY
+    );
+    const settings = readProviderSettingsFromLocalStorage();
+    if (!onboardingState && !settings.gflowMcpUrl) {
+      setIsOnboardingOpen(true);
+    }
+  }, []);
+
+  const filteredCanvases = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return canvases;
+    return canvases.filter(
+      (c) =>
+        c.title.toLowerCase().includes(q) ||
+        (c.flowProjectTitle || '').toLowerCase().includes(q)
+    );
+  }, [canvases, query]);
+
+  const refreshCanvases = async () => {
+    const response = await fetch('/api/canvas', { cache: 'no-store' });
+    const json = await response.json();
+    if (response.ok && json.code === 0 && json.data?.items) {
+      setCanvases(json.data.items as CanvasDocumentSummary[]);
+    }
+  };
+
+  const handleCreate = async () => {
+    try {
+      setIsCreating(true);
+      const response = await fetch('/api/canvas', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const json = await response.json();
+      if (!response.ok || json.code !== 0 || !json.data?.canvas) {
+        throw new Error(json.message || '创建画布失败');
+      }
+      const nextCanvas = json.data.canvas as CanvasDocumentSummary;
+      setCanvases((curr) => [nextCanvas, ...curr]);
+      router.push(`/canvas/${nextCanvas.id}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '创建画布失败');
+    } finally {
+      setIsCreating(false);
+    }
+  };
 
   const handleCreateFromTemplate = async (templateId: string) => {
     try {
@@ -200,7 +234,7 @@ export function CanvasListPage({
         throw new Error(json.message || '创建模板画布失败');
       }
       const nextCanvas = json.data.canvas as CanvasDocumentSummary;
-      setCanvases((current) => [nextCanvas, ...current]);
+      setCanvases((curr) => [nextCanvas, ...curr]);
       router.push(`/canvas/${nextCanvas.id}`);
     } catch (error) {
       toast.error(error instanceof Error ? error.message : '创建模板画布失败');
@@ -209,135 +243,57 @@ export function CanvasListPage({
     }
   };
 
-  useEffect(() => {
-    const onboardingState = window.localStorage.getItem(
-      ONBOARDING_LOCAL_STORAGE_KEY
-    );
-    const settings = readProviderSettingsFromLocalStorage();
-    if (!onboardingState && !settings.gflowMcpUrl) {
-      setIsOnboardingOpen(true);
-    }
-  }, []);
-
-  const refreshCanvases = async () => {
-    const response = await fetch('/api/canvas');
-    const json = await response.json();
-    if (!response.ok || json.code !== 0 || !json.data?.items) {
-      throw new Error(json.message || canvasT(t, 'toast.reloadCanvasFailed'));
-    }
-
-    setCanvases(json.data.items as CanvasDocumentSummary[]);
-  };
-
-  const handleCreate = async () => {
-    try {
-      setIsCreating(true);
-      const response = await fetch('/api/canvas', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
-      });
-
-      const json = await response.json();
-      if (!response.ok || json.code !== 0 || !json.data?.canvas) {
-        throw new Error(json.message || canvasT(t, 'toast.createCanvasFailed'));
-      }
-
-      const nextCanvas = json.data.canvas as CanvasDocumentSummary;
-      setCanvases((current) => [nextCanvas, ...current]);
-      router.push(`/canvas/${nextCanvas.id}`);
-    } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : canvasT(t, 'toast.createCanvasFailed')
-      );
-    } finally {
-      setIsCreating(false);
-    }
-  };
-
-  const beginRename = (canvas: CanvasDocumentSummary) => {
-    setEditingId(canvas.id);
-    setDraftTitle(canvas.title);
-  };
-
-  const cancelRename = () => {
-    setEditingId(null);
-    setDraftTitle('');
-  };
-
   const handleRename = async (canvas: CanvasDocumentSummary) => {
     const nextTitle = draftTitle.trim();
     if (!nextTitle) {
-      toast.error(canvasT(t, 'toast.canvasTitleRequired'));
+      toast.error('标题不能为空');
       return;
     }
-
     if (nextTitle === canvas.title) {
-      cancelRename();
+      setEditingId(null);
       return;
     }
-
     try {
-      setPendingIds((current) => ({ ...current, [canvas.id]: true }));
+      setPendingIds((c) => ({ ...c, [canvas.id]: true }));
       const response = await fetch(`/api/canvas/${canvas.id}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: nextTitle }),
       });
-
       const json = await response.json();
       if (!response.ok || json.code !== 0 || !json.data?.canvas) {
-        throw new Error(json.message || canvasT(t, 'toast.renameCanvasFailed'));
+        throw new Error(json.message || '重命名失败');
       }
-
-      const updatedCanvas = json.data.canvas as CanvasDocumentSummary;
-      setCanvases((current) =>
-        current.map((item) => (item.id === updatedCanvas.id ? updatedCanvas : item))
+      const updated = json.data.canvas as CanvasDocumentSummary;
+      setCanvases((curr) =>
+        curr.map((item) => (item.id === updated.id ? updated : item))
       );
-      cancelRename();
-      toast.success(canvasT(t, 'toast.renameCanvasSuccess'));
+      setEditingId(null);
+      toast.success('已重命名');
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : canvasT(t, 'toast.renameCanvasFailed')
-      );
+      toast.error(error instanceof Error ? error.message : '重命名失败');
     } finally {
-      setPendingIds((current) => ({ ...current, [canvas.id]: false }));
+      setPendingIds((c) => ({ ...c, [canvas.id]: false }));
     }
   };
 
   const handleDelete = async (canvas: CanvasDocumentSummary) => {
-    if (
-      !window.confirm(
-        canvasT(t, 'list.deleteConfirm', {
-          title: localizeCanvasTitle(t, canvas.title),
-        })
-      )
-    ) {
-      return;
-    }
-
+    if (!window.confirm(`确认删除画布「${canvas.title}」吗？`)) return;
     try {
-      setPendingIds((current) => ({ ...current, [canvas.id]: true }));
+      setPendingIds((c) => ({ ...c, [canvas.id]: true }));
       const response = await fetch(`/api/canvas/${canvas.id}`, {
         method: 'DELETE',
       });
       const json = await response.json();
       if (!response.ok || json.code !== 0) {
-        throw new Error(json.message || canvasT(t, 'toast.deleteCanvasFailed'));
+        throw new Error(json.message || '删除失败');
       }
-
       await refreshCanvases();
-      toast.success(canvasT(t, 'toast.deleteCanvasSuccess'));
+      toast.success('已删除');
     } catch (error) {
-      toast.error(
-        error instanceof Error ? error.message : canvasT(t, 'toast.deleteCanvasFailed')
-      );
+      toast.error(error instanceof Error ? error.message : '删除失败');
     } finally {
-      setPendingIds((current) => ({ ...current, [canvas.id]: false }));
+      setPendingIds((c) => ({ ...c, [canvas.id]: false }));
     }
   };
 
@@ -346,26 +302,26 @@ export function CanvasListPage({
   ) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file) {
-      return;
-    }
-
+    if (!file) return;
     try {
       const result = await importCanvasFromJsonFile(file);
       await refreshCanvases();
-      toast.success(`Imported "${result.title}".`);
+      toast.success(`已导入「${result.title}」`);
       router.push(`/canvas/${result.canvasId}`);
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : canvasT(t, 'toast.importFileFailed', { name: file.name })
-      );
+      toast.error(error instanceof Error ? error.message : '导入失败');
     }
   };
 
+  const statusDot =
+    status?.activeTransport === 'mcp' && status?.auth.authenticated
+      ? 'bg-emerald-500'
+      : status?.activeTransport === 'cli' && status?.auth.authenticated
+        ? 'bg-sky-500'
+        : 'bg-amber-500';
+
   return (
-    <div className="min-h-screen bg-[#090909] text-white">
+    <div className="min-h-screen bg-[#f8fafc] text-slate-900">
       <input
         ref={fileInputRef}
         type="file"
@@ -381,294 +337,316 @@ export function CanvasListPage({
         open={isOnboardingOpen}
         onOpenChange={setIsOnboardingOpen}
       />
-      <div className="mx-auto max-w-7xl px-6 py-10">
-        <div className="mt-10 flex flex-col gap-4 rounded-[24px] border border-white/10 bg-black px-6 py-8 shadow-2xl shadow-black/30 md:flex-row md:items-end md:justify-between">
-          <div className="space-y-3">
-            <Badge className="bg-white/10 text-white hover:bg-white/10">
-              {canvasT(t, 'common.canvas')}
-            </Badge>
-            <div className="space-y-2">
-              <h1 className="text-3xl font-semibold md:text-4xl">{canvasT(t, 'list.title')}</h1>
-              <p className="max-w-2xl text-sm text-white/70 md:text-base">
-                {canvasT(t, 'list.subtitle')}
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap gap-3">
-            <Button
-              type="button"
-              variant="outline"
-              className="border-white/10 bg-transparent text-white hover:bg-white/10"
-              onClick={() => setIsProviderDialogOpen(true)}
-            >
-              <Settings className="size-4" />
-              {canvasT(t, 'common.settings')}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              className="border-white/10 bg-transparent text-white hover:bg-white/10"
-              onClick={() => setIsOnboardingOpen(true)}
-            >
-              <WandSparkles className="size-4" />
-              {canvasT(t, 'list.setupGuide')}
-            </Button>
-            {canvases[0] ? (
-              <Button
-                type="button"
-                variant="outline"
-                className="border-white/10 bg-transparent text-white hover:bg-white/10"
-                onClick={() =>
-                  router.push(`/canvas/${canvases[0].id}`)
-                }
-              >
-                {canvasT(t, 'list.latestCanvas')}
-              </Button>
+
+      {/* Compact Sticky Light Top Header (44px) */}
+      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur">
+        <div className="mx-auto flex h-11 max-w-6xl items-center justify-between gap-2.5 px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="inline-flex size-6 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white shadow-xs">
+              <Sparkles className="size-3.5" aria-hidden="true" />
+            </span>
+            <h1 className="truncate text-[13px] font-semibold text-slate-900">
+              Google Flow 视频工作台
+            </h1>
+            {status ? (
+              <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 sm:inline-flex">
+                <span className={`size-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
+                {status.activeTransport === 'mcp'
+                  ? 'gflow MCP'
+                  : status.activeTransport === 'cli'
+                    ? 'gflow CLI'
+                    : '未连接'}
+                {status.auth.email ? (
+                  <span className="text-slate-400">· {status.auth.email}</span>
+                ) : null}
+              </span>
             ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1.5">
             <Button
               type="button"
+              size="sm"
               variant="outline"
-              className="border-white/10 bg-transparent text-white hover:bg-white/10"
               onClick={() => fileInputRef.current?.click()}
+              className="h-7 gap-1 border-slate-200 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50"
             >
-              <Upload className="size-4" />
-              {canvasT(t, 'list.importJson')}
+              <Upload className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">导入 JSON</span>
             </Button>
             <Button
               type="button"
-              className="bg-white text-black hover:bg-white/90"
+              size="sm"
+              variant="outline"
+              onClick={() => setIsProviderDialogOpen(true)}
+              className="h-7 gap-1 border-slate-200 bg-white px-2.5 text-xs text-slate-700 hover:bg-slate-50"
+            >
+              <Settings className="size-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">设置</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
               onClick={handleCreate}
               disabled={isCreating}
+              className="h-7 gap-1 bg-indigo-600 px-2.5 text-xs font-medium text-white hover:bg-indigo-700"
             >
-              <Plus className="size-4" />
-              {isCreating ? canvasT(t, 'list.creating') : canvasT(t, 'list.newCanvas')}
+              <Plus className="size-3.5" aria-hidden="true" />
+              {isCreating ? '创建中…' : '新建画布'}
             </Button>
           </div>
         </div>
+      </header>
 
+      <main className="mx-auto max-w-6xl space-y-7 px-5 py-6">
+        {/* Section 1: Quick-Start Templates */}
         {templates.length > 0 ? (
-          <div className="mt-8 space-y-3">
+          <section className="space-y-3">
             <div className="flex items-center justify-between">
-              <h2 className="text-sm font-medium text-white/80">
-                {locale === 'zh'
-                  ? 'Google Flow 视频工作流模板（一键开箱即用）'
-                  : 'Google Flow Video Workflow Templates'}
+              <h2 className="text-xs font-semibold tracking-wide text-slate-600 uppercase">
+                快速开始 · 视频工作流模板
               </h2>
-              <span className="text-xs text-white/45">
-                {locale === 'zh'
-                  ? '默认使用 gflow CLI / MCP · 零第三方 Key'
-                  : 'Powered by gflow CLI / MCP · Zero external keys'}
+              <span className="text-[11px] text-slate-500">
+                开箱即用 · 无需配置第三方密钥
               </span>
             </div>
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {templates.map((tpl) => (
                 <button
                   key={tpl.id}
                   type="button"
                   disabled={creatingTemplateId !== null}
                   onClick={() => void handleCreateFromTemplate(tpl.id)}
-                  className="flex flex-col items-start justify-between rounded-[16px] border border-white/10 bg-[#0d0d0d] p-4 text-left transition hover:border-emerald-400/40 hover:bg-white/[0.04] disabled:opacity-60"
+                  className="group flex flex-col items-start justify-between rounded-xl border border-slate-200 bg-white p-3.5 text-left transition hover:border-indigo-300 hover:shadow-sm disabled:opacity-60"
                 >
                   <div className="space-y-2">
-                    <span className="inline-block rounded-full border border-emerald-400/30 bg-emerald-500/10 px-2.5 py-0.5 text-[11px] font-medium text-emerald-200">
+                    <span
+                      className={`inline-block rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                        BADGE_TONE_BY_ID[tpl.id] ||
+                        'border-slate-200 bg-slate-50 text-slate-700'
+                      }`}
+                    >
                       {tpl.badge}
                     </span>
-                    <div className="text-sm font-semibold text-white">
-                      {locale === 'zh' ? tpl.nameZh : tpl.nameEn}
+                    <div className="text-sm font-semibold text-slate-900">
+                      {tpl.nameZh}
                     </div>
-                    <p className="text-xs leading-5 text-white/55">
-                      {locale === 'zh' ? tpl.descriptionZh : tpl.descriptionEn}
+                    <p className="line-clamp-2 text-[11px] leading-4 text-slate-600">
+                      {tpl.descriptionZh}
                     </p>
                   </div>
-                  <span className="mt-4 inline-flex items-center gap-1 text-xs text-white/80">
-                    {creatingTemplateId === tpl.id
-                      ? locale === 'zh'
-                        ? '创建中…'
-                        : 'Creating…'
-                      : locale === 'zh'
-                        ? '使用此模板'
-                        : 'Use template'}
-                    <ArrowRight className="size-3.5" />
+                  <span className="mt-3 inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 group-hover:translate-x-0.5 transition">
+                    {creatingTemplateId === tpl.id ? '创建中…' : '使用此模板'}
+                    <ArrowRight className="size-3" aria-hidden="true" />
                   </span>
                 </button>
               ))}
             </div>
-          </div>
+          </section>
         ) : null}
 
-        {canvases.length === 0 ? (
-          <div className="mt-8 rounded-[20px] border border-dashed border-white/12 bg-white/[0.03] px-6 py-16 text-center">
-            <div className="mx-auto flex size-14 items-center justify-center rounded-full bg-white/5">
-              <Workflow className="size-7 text-white/75" />
+        {/* Section 2: Canvas List */}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2">
+              <h2 className="text-xs font-semibold tracking-wide text-slate-600 uppercase">
+                我的画布
+              </h2>
+              <span className="rounded-full bg-slate-200/70 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                {canvases.length}
+              </span>
             </div>
-            <h2 className="mt-5 text-xl font-semibold">{canvasT(t, 'list.emptyTitle')}</h2>
-            <p className="mx-auto mt-2 max-w-md text-sm text-white/60">
-              {canvasT(t, 'list.emptyDescription')}
-            </p>
-            <Button
-              type="button"
-              onClick={handleCreate}
-              disabled={isCreating}
-              className="mt-6 bg-white text-black hover:bg-white/90"
-            >
-              <Plus className="size-4" />
-              {canvasT(t, 'list.createFirstCanvas')}
-            </Button>
+
+            {canvases.length > 0 ? (
+              <div className="relative w-full sm:w-56">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-slate-400"
+                  aria-hidden="true"
+                />
+                <Input
+                  aria-label="搜索画布"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="搜索画布或 Flow 项目…"
+                  className="h-8 border-slate-200 bg-white pl-8 text-xs text-slate-900"
+                />
+              </div>
+            ) : null}
           </div>
-        ) : (
-          <div className="mt-8 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-            {canvases.map((canvas) => {
-              const isPending = Boolean(pendingIds[canvas.id]);
-              const isEditing = editingId === canvas.id;
 
-              return (
-                <div
-                  key={canvas.id}
-                  className={`overflow-hidden rounded-[20px] border border-white/10 bg-[#0d0d0d] transition-transform duration-200 ${
-                    isPending ? 'pointer-events-none opacity-70' : 'hover:-translate-y-0.5'
-                  }`}
+          {filteredCanvases.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+              <Workflow className="mx-auto size-7 text-slate-300" aria-hidden="true" />
+              <p className="mt-3 text-sm font-medium text-slate-800">
+                {query ? '没有匹配的画布' : '还没有画布'}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">
+                {query
+                  ? '尝试更换关键词，或点击右上角新建。'
+                  : '可以从上方模板一键开始，或创建一张空白画布。'}
+              </p>
+              {!query ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleCreate}
+                  className="mt-4 bg-indigo-600 text-xs text-white hover:bg-indigo-700"
                 >
-                  <Link
-                    href={`/canvas/${canvas.id}`}
-                    className="block"
-                    aria-label={canvasT(t, 'list.openAria', {
-                      title: localizeCanvasTitle(t, canvas.title),
-                    })}
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  新建空白画布
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {filteredCanvases.map((canvas) => {
+                const isPending = Boolean(pendingIds[canvas.id]);
+                const isEditing = editingId === canvas.id;
+
+                return (
+                  <article
+                    key={canvas.id}
+                    className={`group flex flex-col overflow-hidden rounded-xl border border-slate-200 bg-white transition hover:border-slate-300 hover:shadow-sm ${
+                      isPending ? 'pointer-events-none opacity-60' : ''
+                    }`}
                   >
-                    <div className="relative aspect-[16/10] overflow-hidden border-b border-white/10 bg-black">
-                      {renderCanvasHero(
-                        {
-                          ...canvas,
-                          title: localizeCanvasTitle(t, canvas.title),
-                        },
-                        t
-                      )}
-                      <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-black via-black/45 to-transparent" />
-                    </div>
-                  </Link>
+                    <Link
+                      href={`/canvas/${canvas.id}`}
+                      aria-label={`打开画布 ${canvas.title}`}
+                      className="block aspect-[16/9] overflow-hidden border-b border-slate-100 bg-slate-50"
+                    >
+                      {renderCanvasHero(canvas)}
+                    </Link>
 
-                  <div className="space-y-4 p-5">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0 flex-1">
-                        {isEditing ? (
-                          <div className="space-y-2">
-                            <Input
-                              value={draftTitle}
-                              onChange={(event) => setDraftTitle(event.target.value)}
-                              onKeyDown={(event) => {
-                                if (event.key === 'Enter') {
-                                  event.preventDefault();
-                                  void handleRename(canvas);
-                                }
-                                if (event.key === 'Escape') {
-                                  cancelRename();
-                                }
-                              }}
-                              autoFocus
-                              className="border-white/10 bg-black/40 text-white"
-                            />
-                            <div className="flex gap-2">
-                              <Button
-                                type="button"
-                                size="sm"
-                                onClick={() => void handleRename(canvas)}
-                                disabled={isPending}
-                                className="bg-white text-black hover:bg-white/90"
-                              >
-                                {canvasT(t, 'common.save')}
-                              </Button>
-                              <Button
-                                type="button"
-                                size="sm"
-                                variant="outline"
-                                onClick={cancelRename}
-                                disabled={isPending}
-                                className="border-white/10 bg-transparent text-white hover:bg-white/10"
-                              >
-                                {canvasT(t, 'common.cancel')}
-                              </Button>
-                            </div>
-                          </div>
-                        ) : (
-                          <>
-                            <div className="truncate text-lg font-semibold">
-                              {localizeCanvasTitle(t, canvas.title)}
-                            </div>
-                            <div className="mt-1 flex items-center gap-2 text-xs text-white/45">
-                              <Clock3 className="size-3.5" />
-                              {formatRelativeDate(
-                                canvas.updatedAt || canvas.createdAt,
-                                t,
-                                locale
-                              )}
-                            </div>
-                          </>
-                        )}
-                      </div>
-
-                      {!isEditing ? (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
+                    <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
+                      {isEditing ? (
+                        <div className="space-y-2">
+                          <Input
+                            aria-label="编辑画布名称"
+                            value={draftTitle}
+                            onChange={(e) => setDraftTitle(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                void handleRename(canvas);
+                              }
+                              if (e.key === 'Escape') {
+                                setEditingId(null);
+                              }
+                            }}
+                            autoFocus
+                            className="h-7 border-slate-300 bg-white text-xs text-slate-900"
+                          />
+                          <div className="flex gap-1.5">
                             <Button
                               type="button"
-                              size="icon"
-                              variant="outline"
-                              className="size-9 border-white/10 bg-transparent text-white hover:bg-white/10"
+                              size="sm"
+                              onClick={() => void handleRename(canvas)}
+                              className="h-6 bg-indigo-600 px-2 text-[11px] text-white hover:bg-indigo-700"
                             >
-                              <MoreHorizontal className="size-4" />
+                              保存
                             </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent
-                            align="end"
-                            className="border-white/10 bg-[#121212] text-white"
-                          >
-                            <DropdownMenuItem onClick={() => beginRename(canvas)}>
-                              <FilePenLine className="size-4" />
-                              {canvasT(t, 'common.rename')}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onClick={() => void handleDelete(canvas)}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => setEditingId(null)}
+                              className="h-6 border-slate-200 px-2 text-[11px] text-slate-600"
                             >
-                              <Trash2 className="size-4" />
-                              {canvasT(t, 'common.delete')}
-                            </DropdownMenuItem>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      ) : null}
-                    </div>
+                              取消
+                            </Button>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex items-start justify-between gap-2">
+                          <Link
+                            href={`/canvas/${canvas.id}`}
+                            className="min-w-0 flex-1"
+                          >
+                            <h3 className="truncate text-sm font-semibold text-slate-900 group-hover:text-indigo-700">
+                              {canvas.title}
+                            </h3>
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-slate-500">
+                              <span className="inline-flex items-center gap-1">
+                                <Clock3 className="size-3" aria-hidden="true" />
+                                {formatRelativeDate(
+                                  canvas.updatedAt || canvas.createdAt
+                                )}
+                              </span>
+                              {canvas.flowProjectTitle ? (
+                                <span className="inline-flex max-w-[130px] items-center gap-1 truncate rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700">
+                                  <FolderKanban className="size-2.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">
+                                    {canvas.flowProjectTitle}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </div>
+                          </Link>
 
-                    <div className="flex items-center justify-between text-sm text-white/55">
-                      <span>
-                        {canvasT(t, 'list.nodeCount', {
-                          count: canvas.preview.nodeCount,
-                        })}
-                        {canvas.preview.imageCount > 0
-                          ? `, ${canvasT(t, 'list.imageCount', {
-                              count: canvas.preview.imageCount,
-                            })}`
-                          : ''}
-                        {canvas.preview.videoCount > 0
-                          ? `, ${canvasT(t, 'list.videoCount', {
-                              count: canvas.preview.videoCount,
-                            })}`
-                          : ''}
-                      </span>
-                      <Link
-                        href={`/canvas/${canvas.id}`}
-                        className="inline-flex items-center gap-1 text-white transition hover:text-white/75"
-                      >
-                        {canvasT(t, 'common.open')}
-                        <ArrowRight className="size-4" />
-                      </Link>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <button
+                                type="button"
+                                aria-label={`更多操作 ${canvas.title}`}
+                                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                              >
+                                <MoreHorizontal className="size-4" aria-hidden="true" />
+                              </button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent
+                              align="end"
+                              className="border-slate-200 bg-white text-slate-900"
+                            >
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  setEditingId(canvas.id);
+                                  setDraftTitle(canvas.title);
+                                }}
+                                className="text-xs"
+                              >
+                                <FilePenLine className="size-3.5" aria-hidden="true" />
+                                重命名
+                              </DropdownMenuItem>
+                              <DropdownMenuItem
+                                variant="destructive"
+                                onClick={() => void handleDelete(canvas)}
+                                className="text-xs"
+                              >
+                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                删除
+                              </DropdownMenuItem>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] text-slate-500">
+                        <span>
+                          {canvas.preview.nodeCount} 节点
+                          {canvas.preview.imageCount > 0
+                            ? ` · ${canvas.preview.imageCount} 图`
+                            : ''}
+                          {canvas.preview.videoCount > 0
+                            ? ` · ${canvas.preview.videoCount} 视频`
+                            : ''}
+                        </span>
+                        <Link
+                          href={`/canvas/${canvas.id}`}
+                          className="inline-flex items-center gap-0.5 font-medium text-indigo-600 hover:text-indigo-700"
+                        >
+                          打开
+                          <ArrowRight className="size-3" aria-hidden="true" />
+                        </Link>
+                      </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                  </article>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </main>
     </div>
   );
 }

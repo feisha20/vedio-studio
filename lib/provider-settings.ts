@@ -62,7 +62,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['gflowMcpUrl'],
-      message: 'gflow MCP URL must be a valid URL.',
+      message: 'gflow MCP 服务地址格式不正确，请填写完整网址。',
     });
   }
 
@@ -73,7 +73,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['openrouterBaseUrl'],
-      message: 'OpenRouter base URL must be a valid URL.',
+      message: 'OpenRouter 接口地址格式不正确，请填写完整网址。',
     });
   }
 
@@ -84,7 +84,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['cyberbaraBaseUrl'],
-      message: 'Cyberbara base URL must be a valid URL.',
+      message: 'Cyberbara 接口地址格式不正确，请填写完整网址。',
     });
   }
 
@@ -95,7 +95,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['cyberbaraApiKey'],
-      message: 'Cyberbara API key is required.',
+      message: '请填写 Cyberbara 密钥。',
     });
   }
 
@@ -106,7 +106,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3Endpoint'],
-      message: 'S3 endpoint is required.',
+      message: '请填写 S3 接口地址。',
     });
   }
 
@@ -118,7 +118,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3Endpoint'],
-      message: 'S3 endpoint must be a valid URL.',
+      message: 'S3 接口地址格式不正确，请填写完整网址。',
     });
   }
 
@@ -129,7 +129,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3AccessKeyId'],
-      message: 'S3 access key is required.',
+      message: '请填写 S3 访问密钥 ID。',
     });
   }
 
@@ -140,7 +140,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3SecretAccessKey'],
-      message: 'S3 secret key is required.',
+      message: '请填写 S3 访问密钥 Secret。',
     });
   }
 
@@ -151,7 +151,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3Bucket'],
-      message: 'S3 bucket is required.',
+      message: '请填写 S3 存储桶名称。',
     });
   }
 
@@ -163,7 +163,7 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['storageS3PublicDomain'],
-      message: 'Public domain must be a valid URL.',
+      message: '公开访问域名格式不正确，请填写完整网址。',
     });
   }
 });

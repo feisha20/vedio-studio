@@ -5,6 +5,7 @@ import path from 'node:path';
 const withNextIntl = createNextIntlPlugin('./i18n/request.ts');
 
 const nextConfig: NextConfig = {
+  devIndicators: false,
   output: process.env.VERCEL ? undefined : 'standalone',
   outputFileTracingRoot: path.resolve(process.cwd()),
   images: {

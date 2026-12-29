@@ -77,7 +77,7 @@ async function saveProviderSettings(settings: ProviderSettings) {
 
   const json = await response.json();
   if (!response.ok || !json.ok) {
-    throw new Error(json.error || 'Failed to save provider settings');
+    throw new Error(json.error || '保存设置失败');
   }
 
   window.localStorage.setItem(
@@ -88,7 +88,7 @@ async function saveProviderSettings(settings: ProviderSettings) {
 
 function FieldError({ message }: { message?: string }) {
   if (!message) return null;
-  return <p className="text-xs text-red-400">{message}</p>;
+  return <p className="text-xs text-red-600">{message}</p>;
 }
 
 function GflowSettingsFields({
@@ -110,7 +110,9 @@ function GflowSettingsFields({
     try {
       setTesting(true);
       await saveProviderSettings(settings);
-      const res = await fetch('/api/gflow/status?includeCredits=1');
+      const res = await fetch('/api/gflow/status?includeCredits=1', {
+        cache: 'no-store',
+      });
       const json = await res.json();
       if (json.code === 0 && json.data?.status) {
         const snap = json.data.status as GflowStatusSnapshot;
@@ -133,10 +135,12 @@ function GflowSettingsFields({
   };
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2">
-        <div className="grid gap-2">
-          <Label>执行通道 (Transport)</Label>
+    <div className="space-y-2.5">
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-1">
+          <Label htmlFor="set-transport" className="text-[11px] font-medium text-slate-600">
+            执行通道
+          </Label>
           <Select
             value={settings.gflowTransport}
             onValueChange={(value) =>
@@ -146,19 +150,31 @@ function GflowSettingsFields({
               )
             }
           >
-            <SelectTrigger className="border-white/10 bg-black/40 text-white">
+            <SelectTrigger
+              id="set-transport"
+              size="sm"
+              className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+            >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent className="border-white/10 bg-[#0f1115] text-white">
-              <SelectItem value="auto">自动（优先 MCP 守护进程，回退 CLI）</SelectItem>
-              <SelectItem value="mcp">仅 MCP HTTP (gflow serve)</SelectItem>
-              <SelectItem value="cli">仅 CLI 子进程 (gflow)</SelectItem>
+            <SelectContent className="border-slate-200 bg-white text-slate-900">
+              <SelectItem value="auto" className="text-xs">
+                自动 (MCP 优先)
+              </SelectItem>
+              <SelectItem value="mcp" className="text-xs">
+                仅 MCP (HTTP)
+              </SelectItem>
+              <SelectItem value="cli" className="text-xs">
+                仅 CLI 子进程
+              </SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        <div className="grid gap-2">
-          <Label>浏览器模式</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="set-browser" className="text-[11px] font-medium text-slate-600">
+            浏览器模式
+          </Label>
           <Select
             value={settings.gflowBrowserVisibility}
             onValueChange={(value) =>
@@ -168,31 +184,39 @@ function GflowSettingsFields({
               )
             }
           >
-            <SelectTrigger className="border-white/10 bg-black/40 text-white">
+            <SelectTrigger
+              id="set-browser"
+              size="sm"
+              className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+            >
               <SelectValue />
             </SelectTrigger>
-            <SelectContent className="border-white/10 bg-[#0f1115] text-white">
-              <SelectItem value="auto">自动 (推荐)</SelectItem>
-              <SelectItem value="headless">无头 (headless)</SelectItem>
-              <SelectItem value="headed">可见窗口 (headed)</SelectItem>
+            <SelectContent className="border-slate-200 bg-white text-slate-900">
+              <SelectItem value="auto" className="text-xs">自动（推荐）</SelectItem>
+              <SelectItem value="headless" className="text-xs">无头模式（后台静默）</SelectItem>
+              <SelectItem value="headed" className="text-xs">可见窗口模式</SelectItem>
             </SelectContent>
           </Select>
         </div>
 
-        <div className="grid gap-2 sm:col-span-2">
-          <Label htmlFor="gflowMcpUrl">gflow MCP HTTP 地址</Label>
+        <div className="grid gap-1 sm:col-span-2">
+          <Label htmlFor="gflowMcpUrl" className="text-[11px] font-medium text-slate-600">
+            gflow MCP 服务地址
+          </Label>
           <Input
             id="gflowMcpUrl"
             value={settings.gflowMcpUrl}
             onChange={(e) => onChange('gflowMcpUrl', e.target.value)}
             placeholder="http://127.0.0.1:8000/mcp"
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
           <FieldError message={fieldErrors.gflowMcpUrl} />
         </div>
 
-        <div className="grid gap-2">
-          <Label htmlFor="gflowMaxCredits">单次视频最大积分上限 (0 = 仅询价)</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="gflowMaxCredits" className="text-[11px] font-medium text-slate-600">
+            单次视频积分上限（0 = 仅询价）
+          </Label>
           <Input
             id="gflowMaxCredits"
             type="number"
@@ -202,51 +226,60 @@ function GflowSettingsFields({
             onChange={(e) =>
               onChange('gflowMaxCredits', Math.max(0, Number(e.target.value || 0)))
             }
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
 
-        <div className="grid gap-2">
-          <Label htmlFor="gflowProfile">Profile 名称（留空用默认）</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="gflowProfile" className="text-[11px] font-medium text-slate-600">
+            账号配置名（留空用默认）
+          </Label>
           <Input
             id="gflowProfile"
             value={settings.gflowProfile}
             onChange={(e) => onChange('gflowProfile', e.target.value)}
             placeholder="miska-feisha20"
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
 
-        <div className="grid gap-2">
-          <Label htmlFor="gflowDaemonToken">Daemon Token（可选）</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="gflowDaemonToken" className="text-[11px] font-medium text-slate-600">
+            守护进程令牌（可选）
+          </Label>
           <Input
             id="gflowDaemonToken"
             type="password"
             value={settings.gflowDaemonToken}
             onChange={(e) => onChange('gflowDaemonToken', e.target.value)}
-            placeholder="如设置 GFLOW_DAEMON_TOKEN"
-            className="border-white/10 bg-black/40 text-white"
+            placeholder="留空不校验"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
 
-        <div className="grid gap-2">
-          <Label htmlFor="gflowCliPath">gflow 可执行路径（留空自动查找）</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="gflowCliPath" className="text-[11px] font-medium text-slate-600">
+            gflow 可执行路径（留空自动查找）
+          </Label>
           <Input
             id="gflowCliPath"
             value={settings.gflowCliPath}
             onChange={(e) => onChange('gflowCliPath', e.target.value)}
             placeholder="/Users/linjt/.local/bin/gflow"
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/10 bg-black/35 p-3">
-        <div className="text-xs text-white/70">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-2">
+        <div className="text-[11px] text-slate-600">
           {testResult ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5">
               <CheckCircle2
-                className={`size-4 ${testResult.ok ? 'text-emerald-400' : 'text-amber-400'}`}
+                className={`size-3.5 shrink-0 ${
+                  testResult.ok ? 'text-emerald-600' : 'text-amber-600'
+                }`}
+                aria-hidden="true"
               />
               <span>
                 通道: <strong>{testResult.activeTransport.toUpperCase()}</strong>
@@ -267,12 +300,12 @@ function GflowSettingsFields({
           variant="outline"
           onClick={() => void handleTest()}
           disabled={testing}
-          className="border-white/15 bg-white/5 text-white hover:bg-white/10"
+          className="h-7 gap-1 border-slate-200 bg-white px-2.5 text-xs text-slate-800 hover:bg-slate-100"
         >
           {testing ? (
-            <LoaderCircle className="size-3.5 animate-spin" />
+            <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
           ) : (
-            <Zap className="size-3.5" />
+            <Zap className="size-3 text-indigo-600" aria-hidden="true" />
           )}
           测试连接
         </Button>
@@ -294,9 +327,11 @@ function StorageSettingsFields({
   ) => void;
 }) {
   return (
-    <div className="space-y-4">
-      <div className="grid gap-2">
-        <Label>媒体上传与生成存储位置</Label>
+    <div className="space-y-2.5">
+      <div className="grid gap-1">
+        <Label htmlFor="set-storage" className="text-[11px] font-medium text-slate-600">
+          媒体上传与生成存储位置
+        </Label>
         <Select
           value={settings.storageProvider}
           onValueChange={(value) =>
@@ -306,72 +341,94 @@ function StorageSettingsFields({
             )
           }
         >
-          <SelectTrigger className="border-white/10 bg-black/40 text-white">
+          <SelectTrigger
+            id="set-storage"
+            size="sm"
+            className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+          >
             <SelectValue />
           </SelectTrigger>
-          <SelectContent className="border-white/10 bg-[#0f1115] text-white">
-            <SelectItem value="local">本地磁盘 data/media（推荐，零配置开箱即用）</SelectItem>
-            <SelectItem value="s3-compatible">S3 兼容对象存储</SelectItem>
-            <SelectItem value="cyberbara">Cyberbara 存储</SelectItem>
-            <SelectItem value="disabled">禁用上传</SelectItem>
+          <SelectContent className="border-slate-200 bg-white text-slate-900">
+            <SelectItem value="local" className="text-xs">
+              本地磁盘 data/media（推荐，零配置）
+            </SelectItem>
+            <SelectItem value="s3-compatible" className="text-xs">
+              S3 兼容对象存储
+            </SelectItem>
+            <SelectItem value="cyberbara" className="text-xs">
+              Cyberbara 存储
+            </SelectItem>
+            <SelectItem value="disabled" className="text-xs">
+              禁用上传
+            </SelectItem>
           </SelectContent>
         </Select>
       </div>
 
       {settings.storageProvider === 'local' ? (
-        <div className="flex gap-3 rounded-lg border border-emerald-400/20 bg-emerald-500/10 p-3 text-xs leading-5 text-emerald-100">
-          <HardDrive className="mt-0.5 size-4 shrink-0" />
+        <div className="flex gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] leading-4 text-emerald-900">
+          <HardDrive className="mt-0.5 size-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
           <p>
-            上传和生成的图片/视频/音频均保存在本机 <code>data/media/</code>，并通过
-            <code>/api/media/local/...</code> 支持视频进度条 Range 流式播放，同时与
+            上传和生成的图片/视频/音频均保存在本机 <code>data/media/</code>，通过{' '}
+            <code>/api/media/local/...</code> 支持视频 Range 流式拖拽播放，并与{' '}
             <code>npm run gflow:serve</code> 路径沙箱自动对齐。
           </p>
         </div>
       ) : null}
 
       {settings.storageProvider === 's3-compatible' ? (
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="storageS3Endpoint">S3 Endpoint</Label>
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <div className="grid gap-1 sm:col-span-2">
+            <Label htmlFor="storageS3Endpoint" className="text-[11px] font-medium text-slate-600">
+              S3 接口地址
+            </Label>
             <Input
               id="storageS3Endpoint"
               value={settings.storageS3Endpoint}
               onChange={(e) => onChange('storageS3Endpoint', e.target.value)}
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
             <FieldError message={fieldErrors.storageS3Endpoint} />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="storageS3Region">Region</Label>
+          <div className="grid gap-1">
+            <Label htmlFor="storageS3Region" className="text-[11px] font-medium text-slate-600">
+              存储区域
+            </Label>
             <Input
               id="storageS3Region"
               value={settings.storageS3Region}
               onChange={(e) => onChange('storageS3Region', e.target.value)}
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="storageS3Bucket">Bucket</Label>
+          <div className="grid gap-1">
+            <Label htmlFor="storageS3Bucket" className="text-[11px] font-medium text-slate-600">
+              存储桶名称
+            </Label>
             <Input
               id="storageS3Bucket"
               value={settings.storageS3Bucket}
               onChange={(e) => onChange('storageS3Bucket', e.target.value)}
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
             <FieldError message={fieldErrors.storageS3Bucket} />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="storageS3AccessKeyId">Access Key</Label>
+          <div className="grid gap-1">
+            <Label htmlFor="storageS3AccessKeyId" className="text-[11px] font-medium text-slate-600">
+              访问密钥 ID
+            </Label>
             <Input
               id="storageS3AccessKeyId"
               value={settings.storageS3AccessKeyId}
               onChange={(e) => onChange('storageS3AccessKeyId', e.target.value)}
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
             <FieldError message={fieldErrors.storageS3AccessKeyId} />
           </div>
-          <div className="grid gap-2">
-            <Label htmlFor="storageS3SecretAccessKey">Secret Key</Label>
+          <div className="grid gap-1">
+            <Label htmlFor="storageS3SecretAccessKey" className="text-[11px] font-medium text-slate-600">
+              访问密钥 Secret
+            </Label>
             <Input
               id="storageS3SecretAccessKey"
               type="password"
@@ -379,17 +436,19 @@ function StorageSettingsFields({
               onChange={(e) =>
                 onChange('storageS3SecretAccessKey', e.target.value)
               }
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
             <FieldError message={fieldErrors.storageS3SecretAccessKey} />
           </div>
-          <div className="grid gap-2 sm:col-span-2">
-            <Label htmlFor="storageS3PublicDomain">Public Domain (可选)</Label>
+          <div className="grid gap-1 sm:col-span-2">
+            <Label htmlFor="storageS3PublicDomain" className="text-[11px] font-medium text-slate-600">
+              公开访问域名（可选）
+            </Label>
             <Input
               id="storageS3PublicDomain"
               value={settings.storageS3PublicDomain}
               onChange={(e) => onChange('storageS3PublicDomain', e.target.value)}
-              className="border-white/10 bg-black/40 text-white"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
             />
             <FieldError message={fieldErrors.storageS3PublicDomain} />
           </div>
@@ -412,57 +471,65 @@ function ExternalKeyFields({
   ) => void;
 }) {
   return (
-    <div className="space-y-4">
-      <div className="flex gap-3 rounded-lg border border-white/10 bg-white/[0.03] p-3 text-xs leading-5 text-zinc-300">
-        <KeyRound className="mt-0.5 size-4 shrink-0 text-white/70" />
+    <div className="space-y-2.5">
+      <div className="flex gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-4 text-slate-600">
+        <KeyRound className="mt-0.5 size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
         <p>
-          使用 Google Flow（<code>gflow-*</code>）节点完全不需要填写以下任何 API Key。
-          仅当你希望让 <strong>Text 节点</strong> 调用 OpenRouter，或回退使用 Cyberbara/Replicate 时才需配置。
+          使用 Google Flow（<code>gflow-*</code>）节点无需填写以下任何第三方密钥。
+          仅当你希望让 <strong>文本节点</strong> 调用 OpenRouter，或回退使用 Cyberbara/Replicate 时才需配置。
         </p>
       </div>
-      <div className="grid gap-3">
-        <div className="grid gap-2">
-          <Label htmlFor="openrouterApiKey">OpenRouter API Key（可选，用于 Text 节点）</Label>
+      <div className="grid gap-2">
+        <div className="grid gap-1">
+          <Label htmlFor="openrouterApiKey" className="text-[11px] font-medium text-slate-600">
+            OpenRouter 密钥（可选，用于文本节点）
+          </Label>
           <Input
             id="openrouterApiKey"
             type="password"
             value={settings.openrouterApiKey}
             onChange={(e) => onChange('openrouterApiKey', e.target.value)}
             placeholder="sk-or-..."
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor="openrouterBaseUrl">OpenRouter Base URL</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="openrouterBaseUrl" className="text-[11px] font-medium text-slate-600">
+            OpenRouter 接口地址
+          </Label>
           <Input
             id="openrouterBaseUrl"
             value={settings.openrouterBaseUrl}
             onChange={(e) => onChange('openrouterBaseUrl', e.target.value)}
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
           <FieldError message={fieldErrors.openrouterBaseUrl} />
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor="cyberbaraApiKey">Cyberbara API Key（可选）</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="cyberbaraApiKey" className="text-[11px] font-medium text-slate-600">
+            Cyberbara 密钥（可选）
+          </Label>
           <Input
             id="cyberbaraApiKey"
             type="password"
             value={settings.cyberbaraApiKey}
             onChange={(e) => onChange('cyberbaraApiKey', e.target.value)}
             placeholder="sk-..."
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
           <FieldError message={fieldErrors.cyberbaraApiKey} />
         </div>
-        <div className="grid gap-2">
-          <Label htmlFor="replicateApiToken">Replicate API Token（可选）</Label>
+        <div className="grid gap-1">
+          <Label htmlFor="replicateApiToken" className="text-[11px] font-medium text-slate-600">
+            Replicate 令牌（可选）
+          </Label>
           <Input
             id="replicateApiToken"
             type="password"
             value={settings.replicateApiToken}
             onChange={(e) => onChange('replicateApiToken', e.target.value)}
             placeholder="r8_..."
-            className="border-white/10 bg-black/40 text-white"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
           />
         </div>
       </div>
@@ -516,57 +583,69 @@ export function ProviderSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88dvh] max-w-2xl overflow-y-auto border-white/10 bg-[#0f1115] text-white">
-        <DialogHeader>
-          <DialogTitle>Google Flow Video Studio 设置</DialogTitle>
+      <DialogContent className="gap-0 overflow-hidden border-slate-200 bg-white p-0 text-slate-900 sm:max-w-[500px]">
+        <DialogHeader className="border-b border-slate-100 px-4 py-2.5 pr-10 text-left">
+          <DialogTitle className="text-[13px] font-semibold text-slate-900">
+            工作台设置
+          </DialogTitle>
         </DialogHeader>
 
-        <Tabs defaultValue="gflow" className="w-full">
-          <TabsList className="grid w-full grid-cols-3 bg-white/[0.06]">
-            <TabsTrigger value="gflow">Google Flow (gflow)</TabsTrigger>
-            <TabsTrigger value="storage">本地存储</TabsTrigger>
-            <TabsTrigger value="external">可选第三方 Key</TabsTrigger>
-          </TabsList>
+        <div className="studio-scroll max-h-[70dvh] space-y-3 overflow-y-auto p-3.5">
+          <Tabs defaultValue="gflow" className="w-full">
+            <TabsList className="grid h-8 w-full grid-cols-3 rounded-md border-slate-200 bg-slate-100 p-0.5">
+              <TabsTrigger value="gflow" className="h-7 text-xs">
+                Google Flow
+              </TabsTrigger>
+              <TabsTrigger value="storage" className="h-7 text-xs">
+                本地存储
+              </TabsTrigger>
+              <TabsTrigger value="external" className="h-7 text-xs">
+                可选第三方密钥
+              </TabsTrigger>
+            </TabsList>
 
-          <TabsContent value="gflow" className="mt-4">
-            <GflowSettingsFields
-              settings={settings}
-              fieldErrors={fieldErrors}
-              onChange={handleChange}
-            />
-          </TabsContent>
+            <TabsContent value="gflow" className="mt-3">
+              <GflowSettingsFields
+                settings={settings}
+                fieldErrors={fieldErrors}
+                onChange={handleChange}
+              />
+            </TabsContent>
 
-          <TabsContent value="storage" className="mt-4">
-            <StorageSettingsFields
-              settings={settings}
-              fieldErrors={fieldErrors}
-              onChange={handleChange}
-            />
-          </TabsContent>
+            <TabsContent value="storage" className="mt-3">
+              <StorageSettingsFields
+                settings={settings}
+                fieldErrors={fieldErrors}
+                onChange={handleChange}
+              />
+            </TabsContent>
 
-          <TabsContent value="external" className="mt-4">
-            <ExternalKeyFields
-              settings={settings}
-              fieldErrors={fieldErrors}
-              onChange={handleChange}
-            />
-          </TabsContent>
-        </Tabs>
+            <TabsContent value="external" className="mt-3">
+              <ExternalKeyFields
+                settings={settings}
+                fieldErrors={fieldErrors}
+                onChange={handleChange}
+              />
+            </TabsContent>
+          </Tabs>
+        </div>
 
-        <DialogFooter>
+        <DialogFooter className="flex flex-row justify-end gap-1.5 border-t border-slate-100 bg-slate-50/70 px-3.5 py-2">
           <Button
             type="button"
             variant="outline"
-            className="border-white/10 bg-transparent text-white hover:bg-white/10"
+            size="sm"
+            className="h-7 border-slate-200 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
             onClick={() => onOpenChange(false)}
           >
             取消
           </Button>
           <Button
             type="button"
+            size="sm"
             onClick={handleSave}
             disabled={isSaving}
-            className="bg-white text-black hover:bg-zinc-200"
+            className="h-7 bg-indigo-600 px-3 text-xs text-white hover:bg-indigo-700"
           >
             {isSaving ? '保存中…' : '保存设置'}
           </Button>
@@ -623,19 +702,18 @@ export function OnboardingWizard({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[88dvh] max-w-2xl overflow-y-auto border-white/10 bg-[#0f1115] text-white">
-        <DialogHeader>
-          <DialogTitle className="flex items-center gap-2">
-            <Sparkles className="size-4 text-emerald-400" />
-            欢迎使用 Google Flow Video Studio
+      <DialogContent className="gap-0 overflow-hidden border-slate-200 bg-white p-0 text-slate-900 sm:max-w-[500px]">
+        <DialogHeader className="border-b border-slate-100 px-4 py-2.5 pr-10 text-left">
+          <DialogTitle className="flex items-center gap-1.5 text-[13px] font-semibold text-slate-900">
+            <Sparkles className="size-3.5 text-indigo-600" aria-hidden="true" />
+            欢迎使用 Google Flow 视频工作台
           </DialogTitle>
         </DialogHeader>
 
-        <div className="space-y-4">
-          <div className="rounded-lg border border-white/10 bg-white/[0.03] p-4 text-sm leading-6 text-zinc-300">
-            本工作台基于 <strong>Open Canvas</strong> + <strong>gflow CLI &amp; MCP</strong> 构建。
-            默认使用本机 <code>gflow</code> 登录态与 <code>data/media/</code> 本地磁盘存储，
-            <strong>无需填写任何第三方 API Key</strong>。
+        <div className="studio-scroll max-h-[70dvh] space-y-2.5 overflow-y-auto p-3.5">
+          <div className="rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 text-[11px] leading-4 text-slate-700">
+            本工作台默认使用本机 <code>gflow</code> 登录态与 <code>data/media/</code>{' '}
+            本地磁盘存储，<strong>无需填写任何第三方密钥</strong>。
           </div>
 
           <GflowSettingsFields
@@ -644,31 +722,33 @@ export function OnboardingWizard({
             onChange={handleChange}
           />
 
-          <div className="flex items-start gap-2.5 rounded-lg border border-white/10 bg-black/40 p-3 text-xs text-white/65">
-            <Terminal className="mt-0.5 size-4 shrink-0 text-emerald-400" />
+          <div className="flex items-start gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-4 text-slate-600">
+            <Terminal className="mt-0.5 size-3.5 shrink-0 text-indigo-600" aria-hidden="true" />
             <div>
-              推荐同时启动守护进程获得更快的响应与 MCP 并发管理：
-              <code className="ml-1 rounded bg-white/10 px-1.5 py-0.5 text-emerald-300">
+              推荐同时启动守护进程以获得更快的响应与异步任务队列：
+              <code className="ml-1 rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-indigo-700">
                 npm run gflow:serve
               </code>
             </div>
           </div>
         </div>
 
-        <DialogFooter>
+        <DialogFooter className="flex flex-row justify-end gap-1.5 border-t border-slate-100 bg-slate-50/70 px-3.5 py-2">
           <Button
             type="button"
             variant="outline"
-            className="border-white/10 bg-transparent text-white hover:bg-white/10"
+            size="sm"
+            className="h-7 border-slate-200 bg-white px-3 text-xs text-slate-700 hover:bg-slate-50"
             onClick={closeWizard}
           >
             稍后配置
           </Button>
           <Button
             type="button"
+            size="sm"
             onClick={completeWizard}
             disabled={isSaving}
-            className="bg-white text-black hover:bg-zinc-200"
+            className="h-7 bg-indigo-600 px-3 text-xs text-white hover:bg-indigo-700"
           >
             {isSaving ? '保存中…' : '保存并开始创作'}
           </Button>

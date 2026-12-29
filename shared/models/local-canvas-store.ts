@@ -47,7 +47,7 @@ function nowIso() {
 }
 
 function createCanvasTitle() {
-  return 'Untitled canvas';
+  return '未命名画布';
 }
 
 function createCanvasDocument({

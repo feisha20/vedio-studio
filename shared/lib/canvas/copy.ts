@@ -51,7 +51,7 @@ export const DEFAULT_NODE_COPY: Record<
       subtitle: '用于提示词、备注或生成文案。',
     },
     note: {
-      title: 'Note 节点',
+      title: '分镜笔记',
       subtitle: '用于解释说明和富文本备注。',
     },
     image: {

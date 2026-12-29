@@ -6,52 +6,12 @@ import { Toaster } from 'sonner';
 import './globals.css';
 
 export const metadata: Metadata = {
-  metadataBase: new URL('https://open-canvas.cyberbara.com'),
   title: {
-    default: 'Open Canvas - Open-Source BYOK AI Workflow Canvas',
-    template: '%s | Open Canvas',
+    default: 'Google Flow 视频工作台',
+    template: '%s | Google Flow 视频工作台',
   },
   description:
-    'Build AI workflows with your own OpenRouter, Replicate, or Cyberbara keys. Open Canvas is free, open source, self-hostable, and includes hosted canvas storage.',
-  keywords: [
-    'Open Canvas',
-    'AI workflow canvas',
-    'BYOK AI app',
-    'open source AI workflow builder',
-    'OpenRouter canvas',
-    'Replicate workflow',
-    'Cyberbara canvas',
-  ],
-  alternates: {
-    canonical: '/',
-  },
-  openGraph: {
-    title: 'Open Canvas - Open-Source BYOK AI Workflow Canvas',
-    description:
-      'Create portable AI workflows with your own provider keys and free hosted canvas storage.',
-    url: 'https://open-canvas.cyberbara.com',
-    siteName: 'Open Canvas',
-    images: [
-      {
-        url: '/readme/open-canvas-hero.png',
-        width: 1200,
-        height: 630,
-        alt: 'Open Canvas AI workflow builder',
-      },
-    ],
-    type: 'website',
-  },
-  twitter: {
-    card: 'summary_large_image',
-    title: 'Open Canvas - Open-Source BYOK AI Workflow Canvas',
-    description:
-      'Build AI workflows with your own provider keys and free hosted canvas storage.',
-    images: ['/readme/open-canvas-hero.png'],
-  },
-  robots: {
-    index: true,
-    follow: true,
-  },
+    '基于 Open Canvas + gflow CLI/MCP 的本地优先 Google Flow 视频创作工作台，支持 Nano Banana 生图、Omni 1.2 / Veo 3.1 Lite 视频、Edge TTS 配音与本地 FFmpeg 无积分拼接。',
 };
 
 export default async function RootLayout({
@@ -64,10 +24,10 @@ export default async function RootLayout({
 
   return (
     <html lang={locale}>
-      <body>
+      <body className="bg-slate-50 text-slate-900">
         <NextIntlClientProvider messages={messages}>
           {children}
-          <Toaster richColors position="bottom-right" />
+          <Toaster theme="light" richColors position="bottom-right" />
         </NextIntlClientProvider>
       </body>
     </html>

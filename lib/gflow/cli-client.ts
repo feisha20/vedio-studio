@@ -925,7 +925,7 @@ export async function cliListProjects(
     )
     .map((item) => ({
       projectId: String(item.project_id || item.id || ''),
-      title: String(item.title || 'Untitled Project'),
+      title: String(item.title || '未命名项目'),
       profile: typeof item.profile === 'string' ? item.profile : null,
       imageCount: Number(item.image_count || 0),
       videoCount: Number(item.video_count || 0),
