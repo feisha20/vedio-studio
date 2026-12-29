@@ -1,0 +1,13 @@
+.next
+.open-next
+.wrangler
+node_modules
+.env.local
+.env
+.env.*
+!.env.example
+*.log
+tsconfig.tsbuildinfo
+.vercel
+data/
+tmp/

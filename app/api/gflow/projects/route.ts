@@ -1,0 +1,67 @@
+import { cliSyncProjectsBestEffort } from '@/lib/gflow/cli-client';
+import { GflowClient } from '@/lib/gflow/client';
+import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
+import { respData, respErr } from '@/shared/lib/resp';
+import { updateLocalCanvasDocumentMeta } from '@/shared/models/local-canvas-store';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+export async function GET(request: Request) {
+  try {
+    const url = new URL(request.url);
+    const refresh = url.searchParams.get('refresh') === '1';
+    const settings = await readProviderSettingsFromCookie();
+    const client = new GflowClient(settings);
+
+    const syncResult = refresh
+      ? await cliSyncProjectsBestEffort(client.config)
+      : { synced: false, added: 0, updated: 0, remoteCount: 0, note: undefined };
+
+    const projects = await client.listProjects();
+    const response = respData({
+      projects,
+      synced: syncResult.synced,
+      added: syncResult.added,
+      updated: syncResult.updated,
+      remoteCount: syncResult.remoteCount,
+      syncNote: syncResult.note ?? null,
+    });
+    response.headers.set('Cache-Control', 'no-store');
+    return response;
+  } catch (error) {
+    return respErr(
+      error instanceof Error ? error.message : 'Failed to list Flow projects'
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = (await request.json().catch(() => ({}))) as {
+      title?: string;
+      canvasId?: string;
+    };
+    const title = String(body.title || '').trim();
+    if (!title) {
+      return respErr('Flow 项目名称不能为空');
+    }
+
+    const settings = await readProviderSettingsFromCookie();
+    const client = new GflowClient(settings);
+    const project = await client.createProject(title);
+
+    if (body.canvasId && project.projectId) {
+      await updateLocalCanvasDocumentMeta(body.canvasId, {
+        flowProjectId: project.projectId,
+        flowProjectTitle: project.title,
+      });
+    }
+
+    return respData({ project });
+  } catch (error) {
+    return respErr(
+      error instanceof Error ? error.message : 'Failed to create Flow project'
+    );
+  }
+}
