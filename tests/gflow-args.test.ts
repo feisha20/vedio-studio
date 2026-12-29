@@ -11,6 +11,7 @@ import {
   parseLastJsonObject,
   parseMediaOutputFromCliJson,
 } from '../lib/gflow/cli-client';
+import { matchMentionedCharacters } from '../shared/services/canvas/local-canvas-runner';
 
 test('buildImageGenerateArgs handles nano3 resolution, refs, and entities', () => {
   const args = buildImageGenerateArgs(
@@ -196,4 +197,29 @@ test('buildProjectCreateArgs passes --title flag instead of positional arg', () 
     buildProjectCreateArgs('品牌宣传片', { profile: 'miska-feisha20' }),
     ['project', 'create', '--title', '品牌宣传片', '--profile', 'miska-feisha20', '--json']
   );
+});
+
+test('matchMentionedCharacters resolves @Name tokens uniquely and ignores unmatched mentions', () => {
+  const result = matchMentionedCharacters('镜头中 @诸葛亮 与 @周瑜 对坐论兵，@诸葛亮 轻摇羽扇，@曹操 不在列表', [
+    {
+      entityId: 'ent-zgl',
+      displayName: '诸葛亮',
+      voice: null,
+      personality: null,
+      thumbnailMediaId: null,
+      workflowIds: [],
+    },
+    {
+      entityId: 'ent-zy',
+      displayName: '周瑜',
+      voice: null,
+      personality: null,
+      thumbnailMediaId: null,
+      workflowIds: [],
+    },
+  ]);
+  assert.deepEqual(result, {
+    referenceEntities: ['ent-zgl', 'ent-zy'],
+    referenceEntityNames: ['诸葛亮', '周瑜'],
+  });
 });

@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
 import {
+  composeAgyCanvasPrompt,
+  listAgyModels,
+  normalizeAgyModelForExecution,
+  runAgyPrintSync,
+} from '@/lib/agy/client';
+import {
   getCanvasTemplateById,
   listCanvasTemplateSummaries,
 } from '@/lib/canvas-templates';
@@ -485,7 +491,7 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
   {
     name: 'studio_execute_node',
     description:
-      'Execute a canvas node via Google Flow (gflow CLI/MCP), local FFmpeg assemble, or Edge TTS. Set maxCredits=0 for quote-only safety guard.',
+      'Execute a canvas node via Antigravity CLI (agy) for text/AI nodes, Google Flow (gflow CLI/MCP) for image/video/audio, local FFmpeg assemble, or Edge TTS. Set maxCredits=0 for quote-only safety guard.',
     inputSchema: {
       canvasId: z.string().min(1),
       nodeId: z.string().min(1),
@@ -681,6 +687,84 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
           typeof args.personality === 'string' ? args.personality : null,
       });
       return { character };
+    },
+  },
+  {
+    name: 'studio_agy_models',
+    description:
+      'List live available models from the local official Antigravity CLI (`agy models`).',
+    inputSchema: {
+      refresh: z.boolean().optional(),
+    },
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        refresh: { type: 'boolean' },
+      },
+    },
+    handler: async (args, settings) => {
+      const effective = getEffectiveSettings(settings);
+      const result = await listAgyModels({
+        cliPath: effective.agyCliPath,
+        forceRefresh: Boolean(args.refresh),
+      });
+      return {
+        ...result,
+        defaultModel: effective.agyDefaultModel,
+      };
+    },
+  },
+  {
+    name: 'studio_agy_run',
+    description:
+      'Run a single non-interactive AI text/reasoning task through the local official Antigravity CLI (`agy --print=... --output-format json`).',
+    inputSchema: {
+      prompt: z.string().min(1),
+      model: z.string().optional(),
+      effort: z.string().optional(),
+      contextText: z.array(z.string()).optional(),
+      timeoutSec: z.number().min(15).max(600).optional(),
+    },
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string' },
+        model: { type: 'string' },
+        effort: { type: 'string' },
+        contextText: { type: 'array', items: { type: 'string' } },
+        timeoutSec: { type: 'number' },
+      },
+      required: ['prompt'],
+    },
+    handler: async (args, settings) => {
+      const effective = getEffectiveSettings(settings);
+      const model = normalizeAgyModelForExecution(
+        typeof args.model === 'string' ? args.model : '',
+        effective.agyDefaultModel
+      );
+      const composed = composeAgyCanvasPrompt({
+        prompt: String(args.prompt || ''),
+        contextText: Array.isArray(args.contextText)
+          ? args.contextText.map((s) => String(s || ''))
+          : undefined,
+      });
+      const result = await runAgyPrintSync({
+        cliPath: effective.agyCliPath,
+        prompt: composed,
+        model,
+        effort: typeof args.effort === 'string' ? args.effort : undefined,
+        timeoutSec:
+          typeof args.timeoutSec === 'number'
+            ? args.timeoutSec
+            : effective.agyTimeoutSec,
+      });
+      return {
+        text: result.text,
+        model,
+        conversationId: result.conversationId,
+        durationSeconds: result.durationSeconds,
+        usage: result.usage,
+      };
     },
   },
 ];

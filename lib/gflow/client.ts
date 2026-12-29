@@ -27,6 +27,33 @@ import {
 import { DEFAULT_PROVIDER_SETTINGS } from '@/lib/provider-settings';
 import type { ProviderSettings } from '@/lib/types';
 
+const CHARACTER_CACHE_TTL_MS = 2 * 60 * 1000;
+
+interface CharacterCacheEntry {
+  characters: GflowCharacter[];
+  expiresAt: number;
+}
+
+const globalForGflowCharCache = globalThis as typeof globalThis & {
+  __gflowCharacterCache?: Map<string, CharacterCacheEntry>;
+};
+
+function getCharacterCache(): Map<string, CharacterCacheEntry> {
+  if (!globalForGflowCharCache.__gflowCharacterCache) {
+    globalForGflowCharCache.__gflowCharacterCache = new Map();
+  }
+  return globalForGflowCharCache.__gflowCharacterCache;
+}
+
+export function invalidateGflowCharacterCache(projectId?: string | null) {
+  const cache = getCharacterCache();
+  if (projectId) {
+    cache.delete(projectId);
+  } else {
+    cache.clear();
+  }
+}
+
 export function providerSettingsToGflowConfig(
   settings?: Partial<ProviderSettings> | null
 ): GflowConfig {
@@ -249,8 +276,20 @@ export class GflowClient {
     return cliCreateProject(this.config, title);
   }
 
-  async listCharacters(projectId: string): Promise<GflowCharacter[]> {
+  async listCharacters(
+    projectId: string,
+    options?: { useCache?: boolean }
+  ): Promise<GflowCharacter[]> {
+    const cache = getCharacterCache();
+    if (options?.useCache) {
+      const cached = cache.get(projectId);
+      if (cached && Date.now() < cached.expiresAt) {
+        return cached.characters;
+      }
+    }
+
     const transport = await this.resolveTransport();
+    let characters: GflowCharacter[];
     if (transport === 'mcp') {
       const res = await this.mcp.callTool<Record<string, unknown>>(
         'gflow_character_list',
@@ -260,11 +299,15 @@ export class GflowClient {
         },
         60_000
       );
-      if (res.isError) {
+      if (
+        res.isError ||
+        res.data.status === 'fail' ||
+        res.data.status === 'error'
+      ) {
         throw new Error(parseMcpError(res.data, res.rawText));
       }
       const list = Array.isArray(res.data.characters) ? res.data.characters : [];
-      return list
+      characters = list
         .filter((item): item is Record<string, unknown> =>
           Boolean(item && typeof item === 'object')
         )
@@ -282,9 +325,15 @@ export class GflowClient {
             ? item.workflow_ids.filter((v): v is string => typeof v === 'string')
             : [],
         }));
+    } else {
+      characters = await cliListCharacters(this.config, projectId);
     }
 
-    return cliListCharacters(this.config, projectId);
+    cache.set(projectId, {
+      characters,
+      expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
+    });
+    return characters;
   }
 
   async createCharacter(params: {
@@ -292,10 +341,12 @@ export class GflowClient {
     name: string;
     imagePath?: string | null;
     facePrompt?: string | null;
+    bodyPrompt?: string | null;
     voice?: string | null;
     personality?: string | null;
   }): Promise<GflowCharacter> {
     const transport = await this.resolveTransport();
+    let created: GflowCharacter;
     if (transport === 'mcp') {
       const res = await this.mcp.callTool<Record<string, unknown>>(
         'gflow_character_create',
@@ -304,20 +355,25 @@ export class GflowClient {
           name: params.name,
           ...(params.imagePath ? { image: params.imagePath } : {}),
           ...(params.facePrompt ? { face_prompt: params.facePrompt } : {}),
+          ...(params.bodyPrompt ? { body_prompt: params.bodyPrompt } : {}),
           ...(params.voice ? { voice: params.voice } : {}),
           ...(params.personality ? { personality: params.personality } : {}),
           ...(this.config.profile ? { profile: this.config.profile } : {}),
         },
-        120_000
+        300_000
       );
-      if (res.isError) {
+      if (
+        res.isError ||
+        res.data.status === 'fail' ||
+        res.data.status === 'error'
+      ) {
         throw new Error(parseMcpError(res.data, res.rawText));
       }
       const ch =
         res.data.character && typeof res.data.character === 'object'
           ? (res.data.character as Record<string, unknown>)
           : res.data;
-      return {
+      created = {
         entityId: String(ch.entity_id || ch.id || ''),
         displayName: String(ch.display_name || ch.name || params.name),
         voice: typeof ch.voice === 'string' ? ch.voice : params.voice || null,
@@ -333,9 +389,12 @@ export class GflowClient {
           ? ch.workflow_ids.filter((v): v is string => typeof v === 'string')
           : [],
       };
+    } else {
+      created = await cliCreateCharacter(this.config, params);
     }
 
-    return cliCreateCharacter(this.config, params);
+    invalidateGflowCharacterCache(params.projectId);
+    return created;
   }
 
   async listVoices(): Promise<GflowVoicePreset[]> {
@@ -346,7 +405,11 @@ export class GflowClient {
         {},
         15_000
       );
-      if (res.isError) {
+      if (
+        res.isError ||
+        res.data.status === 'fail' ||
+        res.data.status === 'error'
+      ) {
         throw new Error(parseMcpError(res.data, res.rawText));
       }
       const voices = Array.isArray(res.data.voices) ? res.data.voices : [];
@@ -506,7 +569,11 @@ export class GflowClient {
         60_000
       );
 
-      if (res.isError) {
+      if (
+        res.isError ||
+        res.data.status === 'fail' ||
+        res.data.status === 'error'
+      ) {
         const msg = parseMcpError(res.data, res.rawText);
         if (
           msg.toLowerCase().includes('output') ||
@@ -607,6 +674,7 @@ export class GflowClient {
 
     if (
       rawResult?.isError === true ||
+      payload.status === 'fail' ||
       payload.status === 'failed' ||
       payload.status === 'error'
     ) {

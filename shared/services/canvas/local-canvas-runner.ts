@@ -1,5 +1,17 @@
+import { execFile } from 'node:child_process';
 import path from 'node:path';
+import { promisify } from 'node:util';
 
+const execFileAsync = promisify(execFile);
+
+import {
+  cancelAgyAsyncTask,
+  composeAgyCanvasPrompt,
+  normalizeAgyModelForExecution,
+  pollAgyAsyncTask,
+  resolveAgyCliPath,
+  submitAgyAsyncTask,
+} from '@/lib/agy/client';
 import {
   createCyberbaraGeneration,
   queryCyberbaraTask,
@@ -7,6 +19,7 @@ import {
 } from '@/lib/cyberbara';
 import { GflowClient } from '@/lib/gflow/client';
 import type {
+  GflowCharacter,
   GflowImageModel,
   GflowJobPayload,
   GflowMediaOutput,
@@ -16,6 +29,7 @@ import type {
 import { runOpenRouterText } from '@/lib/openrouter';
 import {
   importLocalFileIntoMediaDir,
+  LOCAL_MEDIA_ROOT,
   resolveLocalMediaPathFromUrl,
   resolveSafeLocalMediaPath,
 } from '@/lib/storage/local';
@@ -171,6 +185,14 @@ function inferGflowVideoMode({
   return 'r2v';
 }
 
+const globalForGflowCaps = globalThis as typeof globalThis & {
+  __vedioStudioGflowNoImageResolution?: boolean;
+};
+
+function isNoImageResolutionControlError(message: string): boolean {
+  return /no image resolution control|Drop --resolution/i.test(message);
+}
+
 function buildGflowJobPayload({
   canvasId,
   canvasTitle,
@@ -180,6 +202,7 @@ function buildGflowJobPayload({
   nodeData,
   settings,
   maxCreditsOverride,
+  omitImageResolution,
 }: {
   canvasId: string;
   canvasTitle: string;
@@ -189,6 +212,7 @@ function buildGflowJobPayload({
   nodeData: ReturnType<typeof normalizeCanvasNodeData>;
   settings: ProviderSettings;
   maxCreditsOverride?: number | null;
+  omitImageResolution?: boolean;
 }): GflowJobPayload {
   const projectId =
     canvasFlowProjectId?.trim() ||
@@ -206,8 +230,14 @@ function buildGflowJobPayload({
     ].map(resolveUpstreamInputRef);
 
     const rawRes = String(nodeData.resolution || '').toLowerCase();
+    const isAgentCentricComposer =
+      (process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER ?? '1') !== '0';
+    const skipRes =
+      isAgentCentricComposer ||
+      Boolean(omitImageResolution) ||
+      Boolean(globalForGflowCaps.__vedioStudioGflowNoImageResolution);
     const resolution =
-      descriptor.model === 'nano3' && (rawRes === '1k' || rawRes === '2k')
+      !skipRes && descriptor.model === 'nano3' && (rawRes === '1k' || rawRes === '2k')
         ? (rawRes as '1k' | '2k')
         : null;
     const rawThink = String(nodeData.thinkingLevel || '').toLowerCase();
@@ -309,6 +339,55 @@ function buildGflowJobPayload({
   };
 }
 
+export function matchMentionedCharacters(
+  prompt: string,
+  characters: GflowCharacter[]
+): { referenceEntities: string[]; referenceEntityNames: string[] } {
+  if (!prompt || characters.length === 0) {
+    return { referenceEntities: [], referenceEntityNames: [] };
+  }
+  const referenceEntities: string[] = [];
+  const referenceEntityNames: string[] = [];
+  const seen = new Set<string>();
+
+  for (const ch of characters) {
+    const name = ch.displayName?.trim();
+    const id = ch.entityId?.trim();
+    if (!name || !id || seen.has(id)) continue;
+    if (prompt.includes(`@${name}`)) {
+      seen.add(id);
+      referenceEntities.push(id);
+      referenceEntityNames.push(name);
+    }
+  }
+
+  return { referenceEntities, referenceEntityNames };
+}
+
+async function probeMediaDurationSec(filePath: string): Promise<number | null> {
+  try {
+    const { stdout } = await execFileAsync(
+      'ffprobe',
+      [
+        '-v',
+        'error',
+        '-print_format',
+        'json',
+        '-show_format',
+        filePath,
+      ],
+      { timeout: 10_000, maxBuffer: 512 * 1024 }
+    );
+    const parsed = JSON.parse(stdout) as { format?: { duration?: string } };
+    const value = Number(parsed.format?.duration || '0');
+    return Number.isFinite(value) && value > 0
+      ? Math.round(value * 100) / 100
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 async function finalizeGflowOutput({
   canvasId,
   run,
@@ -334,11 +413,16 @@ async function finalizeGflowOutput({
         ? `generated/${canvasId}/${run.id}.${ext}`
         : `generated/${canvasId}/${run.id}-${i + 1}.${ext}`;
     const imported = await importLocalFileIntoMediaDir(srcPath, targetRel);
+    const durationSec =
+      run.nodeType === 'video' || run.nodeType === 'audio'
+        ? await probeMediaDurationSec(imported.absPath)
+        : null;
     mediaList.push(
       createGeneratedMedia(imported.url, run.nodeType as 'image' | 'video' | 'audio', {
         assetId: imported.key,
         mimeType: imported.mimeType,
         size: imported.size,
+        durationSec,
         flowMediaId: output.mediaIds[i] || output.mediaIds[0] || null,
         flowProjectId: output.projectId || null,
         localPath: imported.absPath,
@@ -449,21 +533,42 @@ export async function executeLocalCanvasNode({
   }
 
   const nodeData = normalizeCanvasNodeData(node.type, node.data);
-  const providerName =
-    descriptor.kind === 'text'
-      ? settings.openrouterApiKey.trim()
-        ? 'openrouter'
-        : 'cyberbara'
-      : descriptor.provider;
+  const resolveTextNodeProvider = (): 'agy' | 'openrouter' | 'cyberbara' => {
+    if (
+      settings.aiTextProvider === 'agy' ||
+      settings.aiTextProvider === 'openrouter' ||
+      settings.aiTextProvider === 'cyberbara'
+    ) {
+      return settings.aiTextProvider;
+    }
+    if (resolveAgyCliPath(settings.agyCliPath)) {
+      return 'agy';
+    }
+    if (settings.openrouterApiKey.trim()) {
+      return 'openrouter';
+    }
+    if (settings.cyberbaraApiKey.trim()) {
+      return 'cyberbara';
+    }
+    return 'agy';
+  };
 
+  const providerName =
+    descriptor.kind === 'text' ? resolveTextNodeProvider() : descriptor.provider;
+
+  if (providerName === 'agy' && !resolveAgyCliPath(settings.agyCliPath)) {
+    throw new Error(
+      '未检测到本机 Antigravity CLI（agy），请先安装并执行 agy login，或在「工作台设置」中指定可执行路径/切换第三方密钥。'
+    );
+  }
   if (providerName === 'openrouter' && !settings.openrouterApiKey.trim()) {
     throw new Error(
-      'OpenRouter API key is required for text generation. Open Settings to configure OpenRouter or Cyberbara.'
+      '已选择 OpenRouter 作为文本引擎，但未配置密钥。请在「工作台设置」中填写 OpenRouter 密钥，或切换为 Antigravity CLI。'
     );
   }
   if (providerName === 'cyberbara' && !settings.cyberbaraApiKey.trim()) {
     throw new Error(
-      '该模型需要 Cyberbara API Key；你也可以切换节点模型为 Google Flow (gflow-*) 零 Key 本地使用。'
+      '该模型需要 Cyberbara 密钥；你也可以切换文本引擎为本地 Antigravity CLI（agy）零密钥使用。'
     );
   }
 
@@ -501,6 +606,59 @@ export async function executeLocalCanvasNode({
   });
 
   if (descriptor.kind === 'text') {
+    if (providerName === 'agy') {
+      const resolvedModel = normalizeAgyModelForExecution(
+        descriptor.model,
+        settings.agyDefaultModel
+      );
+      const imageLocalPaths = descriptor.inputs.imageInputs
+        .map(
+          (item) => item.localPath || resolveLocalMediaPathFromUrl(item.url)
+        )
+        .filter((p): p is string => Boolean(p));
+
+      const composedPrompt = composeAgyCanvasPrompt({
+        prompt: descriptor.prompt,
+        contextText: descriptor.inputs.textInputs.map((item) => item.text),
+        imageLocalPaths,
+      });
+
+      const task = submitAgyAsyncTask({
+        cliPath: settings.agyCliPath,
+        prompt: composedPrompt,
+        model: resolvedModel,
+        timeoutSec: settings.agyTimeoutSec,
+        addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
+      });
+
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'running',
+        aiTaskId: task.taskId,
+        responsePayload: {
+          agyModel: resolvedModel,
+          startedAt: task.startedAt,
+        },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'running',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastScene: descriptor.scene,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'running', aiTaskId: task.taskId },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? canvas.revision,
+      };
+    }
+
     const textResult =
       providerName === 'openrouter'
         ? await runOpenRouterText({
@@ -591,6 +749,38 @@ export async function executeLocalCanvasNode({
         },
       });
       throw err;
+    }
+
+    // Auto-resolve `@Character` mentions against the bound Flow project (best-effort, cached).
+    if (
+      (payload.kind === 'image' || payload.kind === 'video') &&
+      payload.req.projectId &&
+      payload.req.prompt.includes('@') &&
+      !(payload.kind === 'video' && payload.req.mode === 'assemble')
+    ) {
+      try {
+        const chars = await client.listCharacters(payload.req.projectId, {
+          useCache: true,
+        });
+        const matched = matchMentionedCharacters(payload.req.prompt, chars);
+        if (matched.referenceEntities.length > 0) {
+          if (payload.kind === 'image') {
+            payload.req.referenceEntities = matched.referenceEntities;
+            payload.req.referenceEntityNames = matched.referenceEntityNames;
+          } else if (
+            payload.req.mode === 'r2v' ||
+            (payload.req.mode === 't2v' &&
+              nodeData.nodeType === 'video' &&
+              nodeData.referenceMode === 'auto')
+          ) {
+            payload.req.mode = 'r2v';
+            payload.req.referenceEntities = matched.referenceEntities;
+            payload.req.referenceEntityNames = matched.referenceEntityNames;
+          }
+        }
+      } catch {
+        // Non-fatal: continue generation without entity lock if character lookup fails.
+      }
     }
 
     let started;
@@ -770,6 +960,141 @@ export async function queryLocalCanvasNodeRun({
     };
   }
 
+  if (run.provider === 'agy') {
+    const polled = pollAgyAsyncTask(run.aiTaskId);
+    if (!polled) {
+      const finishedAt = nowIso();
+      const message = 'Antigravity CLI 任务记录已失效（可能服务已重启），请重新运行节点。';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'task_not_found',
+        errorMessage: message,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+        lastScene: run.scene,
+        costCredits: 0,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    if (polled.status === 'running') {
+      return {
+        run,
+        nodePatch: null,
+        revision: null,
+      };
+    }
+
+    if (polled.status === 'canceled') {
+      const finishedAt = nowIso();
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'canceled',
+        errorCode: 'canceled',
+        errorMessage: '用户已取消',
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'idle',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    if (polled.status === 'failed' || !polled.result) {
+      const completedAt = nowIso();
+      const message = polled.error || 'Antigravity CLI 执行失败';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'generation_failed',
+        errorMessage: message,
+        finishedAt: completedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+        lastCompletedAt: completedAt,
+        lastScene: run.scene,
+        costCredits: 0,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    const completedAt = nowIso();
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId,
+      status: 'success',
+      finishedAt: completedAt,
+      responsePayload: {
+        ...(run.responsePayload || {}),
+        conversationId: polled.result.conversationId,
+        durationSeconds: polled.result.durationSeconds,
+        usage: polled.result.usage,
+        model: polled.model,
+      },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId: run.nodeId,
+      status: 'success',
+      errorMessage: null,
+      lastRunId: run.id,
+      lastCompletedAt: completedAt,
+      lastScene: run.scene,
+      costCredits: 0,
+      plainText: polled.result.text,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: nextRun || { ...run, status: 'success', finishedAt: completedAt },
+      nodePatch,
+      revision: updatedCanvas?.revision ?? null,
+    };
+  }
+
   if (run.provider === 'gflow') {
     const client = new GflowClient(settings);
     const transport =
@@ -826,6 +1151,76 @@ export async function queryLocalCanvasNodeRun({
     if (polled.status === 'failed' || !polled.output) {
       const completedAt = nowIso();
       const message = polled.error || 'Google Flow 生成失败';
+
+      // Migrated Flow accounts omit the image resolution row in Nano Banana 3 settings.
+      // Cache this capability flag and retry once without --resolution (0 credits charged).
+      if (
+        run.nodeType === 'image' &&
+        isNoImageResolutionControlError(message) &&
+        !run.responsePayload?.retriedWithoutResolution
+      ) {
+        globalForGflowCaps.__vedioStudioGflowNoImageResolution = true;
+        try {
+          const canvas = await findLocalCanvasDocumentById(canvasId);
+          const node = canvas ? getCanvasNodeById(canvas.graph, run.nodeId) : null;
+          const descriptor = canvas
+            ? buildCanvasNodeTaskDescriptor(canvas.graph, run.nodeId)
+            : null;
+          if (canvas && node && descriptor && 'kind' in descriptor && descriptor.kind === 'media') {
+            const nodeData = normalizeCanvasNodeData(node.type, node.data);
+            const retryPayload = buildGflowJobPayload({
+              canvasId,
+              canvasTitle: canvas.title,
+              canvasFlowProjectId: canvas.flowProjectId,
+              runId: run.id,
+              descriptor,
+              nodeData,
+              settings,
+              omitImageResolution: true,
+            });
+            if (
+              retryPayload.kind === 'image' &&
+              retryPayload.req.projectId &&
+              retryPayload.req.prompt.includes('@')
+            ) {
+              try {
+                const chars = await client.listCharacters(retryPayload.req.projectId, {
+                  useCache: true,
+                });
+                const matched = matchMentionedCharacters(retryPayload.req.prompt, chars);
+                if (matched.referenceEntities.length > 0) {
+                  retryPayload.req.referenceEntities = matched.referenceEntities;
+                  retryPayload.req.referenceEntityNames = matched.referenceEntityNames;
+                }
+              } catch {
+                // Best-effort entity lock
+              }
+            }
+            const restarted = await client.startJob(retryPayload);
+            const retriedRun = await updateLocalCanvasRun({
+              canvasId,
+              runId,
+              status: 'running',
+              aiTaskId: restarted.taskId,
+              responsePayload: {
+                ...(run.responsePayload || {}),
+                gflowTransport: restarted.transport,
+                taskId: restarted.taskId,
+                retriedWithoutResolution: true,
+                statusMessage: '检测到当前 Flow 账号无分辨率选项，已自动省略分辨率参数重试…',
+              },
+            });
+            return {
+              run: retriedRun || run,
+              nodePatch: null,
+              revision: null,
+            };
+          }
+        } catch {
+          // Fall through to report the original error cleanly
+        }
+      }
+
       const nextRun = await updateLocalCanvasRun({
         canvasId,
         runId,
@@ -999,6 +1394,10 @@ export async function cancelLocalCanvasNodeRun({
     run.status === 'canceled'
   ) {
     return { run, nodePatch: null, revision: null };
+  }
+
+  if (run.provider === 'agy' && run.aiTaskId) {
+    cancelAgyAsyncTask(run.aiTaskId);
   }
 
   if (run.provider === 'gflow' && run.aiTaskId) {

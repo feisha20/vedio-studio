@@ -37,7 +37,7 @@ export type CanvasVideoReferenceMode =
   | 'video_assemble';
 
 export const DEFAULT_CANVAS_NODE_MODEL: Record<CanvasNodeType, string> = {
-  text: 'gemini-3-flash',
+  text: 'gemini-4-hydrogen-medium',
   note: '',
   image: 'gflow-nano-banana-3',
   video: 'gflow-omni-1.2-flash',

@@ -1,17 +1,19 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   HardDrive,
   KeyRound,
   LoaderCircle,
+  RefreshCw,
   Sparkles,
   Terminal,
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import type { AgyModelInfo, AgyStatusSnapshot } from '@/lib/agy/types';
 import type { GflowStatusSnapshot } from '@/lib/gflow/types';
 import {
   DEFAULT_PROVIDER_SETTINGS,
@@ -314,6 +316,258 @@ function GflowSettingsFields({
   );
 }
 
+function AgySettingsFields({
+  settings,
+  onChange,
+}: {
+  settings: ProviderSettings;
+  onChange: <K extends keyof ProviderSettings>(
+    key: K,
+    value: ProviderSettings[K]
+  ) => void;
+}) {
+  const [models, setModels] = useState<AgyModelInfo[]>([]);
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [statusSnap, setStatusSnap] = useState<AgyStatusSnapshot | null>(null);
+
+  const loadModels = async (refresh = false) => {
+    try {
+      setLoadingModels(true);
+      if (refresh) {
+        await saveProviderSettings(settings);
+      }
+      const res = await fetch(
+        `/api/agy/models${refresh ? '?refresh=1' : ''}`,
+        { cache: 'no-store' }
+      );
+      const json = await res.json();
+      if (json.code === 0 && Array.isArray(json.data?.models)) {
+        setModels(json.data.models as AgyModelInfo[]);
+        if (refresh) {
+          toast.success(`已读取 ${json.data.models.length} 个 Antigravity 模型`);
+        }
+      } else if (refresh) {
+        toast.error(json.message || '读取模型失败');
+      }
+    } catch (error) {
+      if (refresh) {
+        toast.error(error instanceof Error ? error.message : '读取模型失败');
+      }
+    } finally {
+      setLoadingModels(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadModels(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleTest = async () => {
+    try {
+      setTesting(true);
+      await saveProviderSettings(settings);
+      const res = await fetch('/api/agy/status?includeUsage=1&refresh=1', {
+        cache: 'no-store',
+      });
+      const json = await res.json();
+      if (json.code === 0 && json.data?.status) {
+        const snap = json.data.status as AgyStatusSnapshot;
+        setStatusSnap(snap);
+        await loadModels(false);
+        if (snap.ok) {
+          toast.success(
+            `Antigravity CLI 就绪（${snap.version || '未知版本'}，${snap.modelsCount} 个模型）`
+          );
+        } else {
+          toast.error(snap.error || '未能连接 Antigravity CLI');
+        }
+      } else {
+        throw new Error(json.message || '检测失败');
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '检测失败');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const quotaSummary =
+    statusSnap?.usage && statusSnap.usage.length > 0
+      ? statusSnap.usage
+          .filter((u) => /gemini/i.test(u.group))
+          .map((u) =>
+            `${/five hour/i.test(u.metric) ? '5小时' : '周'}余量 ${u.remaining}`
+          )
+          .join(' · ')
+      : '';
+
+  return (
+    <div className="space-y-2.5">
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-1">
+          <Label htmlFor="set-ai-provider" className="text-[11px] font-medium text-slate-600">
+            文本 AI 引擎
+          </Label>
+          <Select
+            value={settings.aiTextProvider}
+            onValueChange={(value) =>
+              onChange(
+                'aiTextProvider',
+                value as ProviderSettings['aiTextProvider']
+              )
+            }
+          >
+            <SelectTrigger
+              id="set-ai-provider"
+              size="sm"
+              className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="border-slate-200 bg-white text-slate-900">
+              <SelectItem value="auto" className="text-xs">自动（优先 Antigravity）</SelectItem>
+              <SelectItem value="agy" className="text-xs">仅 Antigravity CLI</SelectItem>
+              <SelectItem value="openrouter" className="text-xs">仅 OpenRouter</SelectItem>
+              <SelectItem value="cyberbara" className="text-xs">仅 Cyberbara</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="grid gap-1">
+          <div className="flex items-center justify-between">
+            <Label htmlFor="set-agy-model" className="text-[11px] font-medium text-slate-600">
+              默认模型
+            </Label>
+            <button
+              type="button"
+              disabled={loadingModels}
+              onClick={() => void loadModels(true)}
+              className="inline-flex items-center gap-0.5 text-[10px] text-slate-500 hover:text-indigo-600 disabled:opacity-50"
+            >
+              <RefreshCw
+                className={`size-2.5 ${loadingModels ? 'animate-spin' : ''}`}
+                aria-hidden="true"
+              />
+              刷新
+            </button>
+          </div>
+          {models.length > 0 ? (
+            <Select
+              value={
+                models.some((m) => m.id === settings.agyDefaultModel)
+                  ? settings.agyDefaultModel
+                  : models[0].id
+              }
+              onValueChange={(value) => onChange('agyDefaultModel', value)}
+            >
+              <SelectTrigger
+                id="set-agy-model"
+                size="sm"
+                className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-h-64 border-slate-200 bg-white text-slate-900">
+                {models.map((m) => (
+                  <SelectItem key={m.id} value={m.id} className="text-xs">
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Input
+              id="set-agy-model"
+              value={settings.agyDefaultModel}
+              onChange={(e) => onChange('agyDefaultModel', e.target.value)}
+              placeholder="gemini-4-hydrogen-medium"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+            />
+          )}
+        </div>
+
+        <div className="grid gap-1">
+          <Label htmlFor="agyCliPath" className="text-[11px] font-medium text-slate-600">
+            agy 可执行路径（留空自动查找）
+          </Label>
+          <Input
+            id="agyCliPath"
+            value={settings.agyCliPath}
+            onChange={(e) => onChange('agyCliPath', e.target.value)}
+            placeholder="/Users/linjt/.local/bin/agy"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+          />
+        </div>
+
+        <div className="grid gap-1">
+          <Label htmlFor="agyTimeoutSec" className="text-[11px] font-medium text-slate-600">
+            单次超时（秒）
+          </Label>
+          <Input
+            id="agyTimeoutSec"
+            type="number"
+            min={15}
+            max={600}
+            value={settings.agyTimeoutSec}
+            onChange={(e) =>
+              onChange(
+                'agyTimeoutSec',
+                Math.max(15, Math.min(600, Number(e.target.value || 180)))
+              )
+            }
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50/80 px-2.5 py-2">
+        <div className="text-[11px] text-slate-600">
+          {statusSnap ? (
+            <div className="flex items-center gap-1.5">
+              <CheckCircle2
+                className={`size-3.5 shrink-0 ${
+                  statusSnap.ok ? 'text-emerald-600' : 'text-amber-600'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {statusSnap.ok ? (
+                  <>
+                    版本 <strong>{statusSnap.version || '未知'}</strong> ·{' '}
+                    {statusSnap.modelsCount} 个模型
+                    {quotaSummary ? ` · Gemini ${quotaSummary}` : ''}
+                  </>
+                ) : (
+                  statusSnap.error || '未连接'
+                )}
+              </span>
+            </div>
+          ) : (
+            <span>保存并检测本机官方 Antigravity CLI（agy）登录态、模型与配额</span>
+          )}
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => void handleTest()}
+          disabled={testing}
+          className="h-7 gap-1 border-slate-200 bg-white px-2.5 text-xs text-slate-800 hover:bg-slate-100"
+        >
+          {testing ? (
+            <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <Zap className="size-3 text-indigo-600" aria-hidden="true" />
+          )}
+          测试连接
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function StorageSettingsFields({
   settings,
   fieldErrors,
@@ -475,8 +729,8 @@ function ExternalKeyFields({
       <div className="flex gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] leading-4 text-slate-600">
         <KeyRound className="mt-0.5 size-3.5 shrink-0 text-slate-500" aria-hidden="true" />
         <p>
-          使用 Google Flow（<code>gflow-*</code>）节点无需填写以下任何第三方密钥。
-          仅当你希望让 <strong>文本节点</strong> 调用 OpenRouter，或回退使用 Cyberbara/Replicate 时才需配置。
+          文本节点与「AI 润色」默认使用本机官方 <strong>Antigravity CLI（agy）</strong>，Google Flow（<code>gflow-*</code>）节点无需填写以下任何第三方密钥。
+          仅当你希望切换为 OpenRouter / Cyberbara / Replicate 时才需配置。
         </p>
       </div>
       <div className="grid gap-2">
@@ -592,15 +846,18 @@ export function ProviderSettingsDialog({
 
         <div className="studio-scroll max-h-[70dvh] space-y-3 overflow-y-auto p-3.5">
           <Tabs defaultValue="gflow" className="w-full">
-            <TabsList className="grid h-8 w-full grid-cols-3 rounded-md border-slate-200 bg-slate-100 p-0.5">
+            <TabsList className="grid h-8 w-full grid-cols-4 rounded-md border-slate-200 bg-slate-100 p-0.5">
               <TabsTrigger value="gflow" className="h-7 text-xs">
                 Google Flow
+              </TabsTrigger>
+              <TabsTrigger value="agy" className="h-7 text-xs">
+                Antigravity
               </TabsTrigger>
               <TabsTrigger value="storage" className="h-7 text-xs">
                 本地存储
               </TabsTrigger>
               <TabsTrigger value="external" className="h-7 text-xs">
-                可选第三方密钥
+                第三方密钥
               </TabsTrigger>
             </TabsList>
 
@@ -608,6 +865,13 @@ export function ProviderSettingsDialog({
               <GflowSettingsFields
                 settings={settings}
                 fieldErrors={fieldErrors}
+                onChange={handleChange}
+              />
+            </TabsContent>
+
+            <TabsContent value="agy" className="mt-3">
+              <AgySettingsFields
+                settings={settings}
                 onChange={handleChange}
               />
             </TabsContent>

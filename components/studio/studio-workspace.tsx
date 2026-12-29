@@ -54,6 +54,7 @@ import {
 } from '@/components/studio/studio-node-card';
 import { StudioTopbar } from '@/components/studio/studio-topbar';
 import { useRouter } from '@/i18n/navigation';
+import type { AgyModelInfo } from '@/lib/agy/types';
 import { exportCanvasToJson, importCanvasFromJsonFile } from '@/lib/canvas-json';
 import type { GflowCharacter } from '@/lib/gflow/types';
 import {
@@ -178,6 +179,12 @@ function StudioWorkspaceInner({
     initialCanvas.flowProjectTitle || null
   );
   const [characters, setCharacters] = useState<GflowCharacter[]>([]);
+  const [agyModels, setAgyModels] = useState<AgyModelInfo[]>([]);
+  const [agyAvailable, setAgyAvailable] = useState(false);
+  const [agyDefaultModel, setAgyDefaultModel] = useState(
+    'gemini-4-hydrogen-medium'
+  );
+  const [agyLoading, setAgyLoading] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showMinimap, setShowMinimap] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(
@@ -224,6 +231,45 @@ function StudioWorkspaceInner({
   useEffect(() => {
     rawEdgesRef.current = rawEdges;
   }, [rawEdges]);
+
+  const fetchAgyModels = useCallback(async (forceRefresh = false) => {
+    try {
+      setAgyLoading(true);
+      const res = await fetch(
+        `/api/agy/models${forceRefresh ? '?refresh=1' : ''}`,
+        { cache: 'no-store' }
+      );
+      const json = await res.json();
+      if (json.code === 0 && json.data) {
+        setAgyAvailable(Boolean(json.data.available));
+        setAgyModels(
+          Array.isArray(json.data.models)
+            ? (json.data.models as AgyModelInfo[])
+            : []
+        );
+        if (typeof json.data.defaultModel === 'string' && json.data.defaultModel) {
+          setAgyDefaultModel(json.data.defaultModel);
+        }
+        if (forceRefresh) {
+          if (json.data.available && Array.isArray(json.data.models)) {
+            toast.success(`已刷新 ${json.data.models.length} 个 Antigravity 模型`);
+          } else {
+            toast.info(json.data.error || '未检测到本机 Antigravity CLI');
+          }
+        }
+      }
+    } catch {
+      if (forceRefresh) {
+        toast.error('刷新 Antigravity 模型失败');
+      }
+    } finally {
+      setAgyLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchAgyModels(false);
+  }, [fetchAgyModels]);
 
   const pushHistory = useCallback(() => {
     const snap: HistorySnapshot = {
@@ -887,6 +933,7 @@ function StudioWorkspaceInner({
           setFlowProjectTitle(title);
         }}
         onCharactersChange={setCharacters}
+        onSettingsSaved={() => void fetchAgyModels(true)}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1060,6 +1107,11 @@ function StudioWorkspaceInner({
             selectedNodeData={selectedNodeData}
             upstreamBadges={upstreamBadges}
             characters={characters}
+            agyModels={agyModels}
+            agyAvailable={agyAvailable}
+            agyDefaultModel={agyDefaultModel}
+            agyLoading={agyLoading}
+            onRefreshAgyModels={() => void fetchAgyModels(true)}
             nodeCounts={nodeCounts}
             flowProjectTitle={flowProjectTitle}
             isExecuting={Boolean(

@@ -499,6 +499,14 @@ function appendLog(job: CliJobState, chunk: string) {
   job.updatedAt = Date.now();
 }
 
+function buildGflowCliEnv(): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    GFLOW_CLI_AGENT_CENTRIC_COMPOSER:
+      process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER || '1',
+  };
+}
+
 function runSpawnedJsonCommand({
   bin,
   args,
@@ -513,7 +521,7 @@ function runSpawnedJsonCommand({
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: process.env,
+      env: buildGflowCliEnv(),
     });
     job.proc = child;
 
@@ -795,7 +803,10 @@ export async function cliAuthStatus(
     const args = ['credits', 'user', '--json'];
     if (config.profile) args.push('--profile', config.profile);
     try {
-      const { stdout } = await execFileAsync(bin, args, { timeout: 35_000 });
+      const { stdout } = await execFileAsync(bin, args, {
+        timeout: 35_000,
+        env: buildGflowCliEnv(),
+      });
       const parsed = parseLastJsonObject(stdout);
       if (parsed && parsed.status === 'ok') {
         return {
@@ -828,6 +839,7 @@ export async function cliAuthStatus(
   try {
     const { stdout, stderr } = await execFileAsync(bin, args, {
       timeout: 25_000,
+      env: buildGflowCliEnv(),
     });
     const combined = `${stdout}\n${stderr}`;
     const emailMatch = combined.match(
@@ -942,7 +954,10 @@ export async function cliCreateProject(
   const bin = resolveGflowBinary(config.cliPath);
   const args = buildProjectCreateArgs(title, config);
 
-  const { stdout } = await execFileAsync(bin, args, { timeout: 45_000 });
+  const { stdout } = await execFileAsync(bin, args, {
+    timeout: 45_000,
+    env: buildGflowCliEnv(),
+  });
   const parsed = parseLastJsonObject(stdout);
   if (!parsed || parsed.status === 'fail' || parsed.status === 'error') {
     throw new Error(
@@ -973,7 +988,10 @@ export async function cliListCharacters(
   const args = ['character', 'list', '--project', projectId, '--json'];
   if (config.profile) args.push('--profile', config.profile);
 
-  const { stdout } = await execFileAsync(bin, args, { timeout: 60_000 });
+  const { stdout } = await execFileAsync(bin, args, {
+    timeout: 60_000,
+    env: buildGflowCliEnv(),
+  });
   const parsed = parseLastJsonObject(stdout);
   const rawList = Array.isArray(parsed?.characters) ? parsed.characters : [];
 
@@ -1004,6 +1022,7 @@ export async function cliCreateCharacter(
     name: string;
     imagePath?: string | null;
     facePrompt?: string | null;
+    bodyPrompt?: string | null;
     voice?: string | null;
     personality?: string | null;
   }
@@ -1021,6 +1040,9 @@ export async function cliCreateCharacter(
     args.push('--image', params.imagePath);
   } else if (params.facePrompt) {
     args.push('--face-prompt', params.facePrompt);
+    if (params.bodyPrompt) {
+      args.push('--body-prompt', params.bodyPrompt);
+    }
   } else {
     throw new Error('Provide either an image or a face prompt to create a character.');
   }
@@ -1029,7 +1051,10 @@ export async function cliCreateCharacter(
   if (config.profile) args.push('--profile', config.profile);
   args.push('--json');
 
-  const { stdout } = await execFileAsync(bin, args, { timeout: 120_000 });
+  const { stdout } = await execFileAsync(bin, args, {
+    timeout: 300_000,
+    env: buildGflowCliEnv(),
+  });
   const parsed = parseLastJsonObject(stdout);
   if (!parsed || parsed.status === 'fail' || parsed.status === 'error') {
     throw new Error(

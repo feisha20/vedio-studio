@@ -11,6 +11,7 @@ import {
   LoaderCircle,
   Maximize2,
   Play,
+  RefreshCw,
   Sparkles,
   Square,
   StickyNote,
@@ -31,6 +32,7 @@ import {
   type UpstreamInputBadge,
 } from '@/components/studio/studio-helpers';
 import { AIMediaType } from '@/extensions/ai/types';
+import type { AgyModelInfo } from '@/lib/agy/types';
 import type { GflowCharacter } from '@/lib/gflow/types';
 import { Button } from '@/shared/components/ui/button';
 import { Input } from '@/shared/components/ui/input';
@@ -86,6 +88,11 @@ interface StudioInspectorProps {
   selectedNodeData: CanvasNodeData | null;
   upstreamBadges: UpstreamInputBadge[];
   characters: GflowCharacter[];
+  agyModels: AgyModelInfo[];
+  agyAvailable: boolean;
+  agyDefaultModel: string;
+  agyLoading: boolean;
+  onRefreshAgyModels: () => void;
   nodeCounts: Record<CanvasNodeType, number>;
   flowProjectTitle: string | null;
   isExecuting: boolean;
@@ -129,6 +136,11 @@ export function StudioInspector({
   selectedNodeData,
   upstreamBadges,
   characters,
+  agyModels,
+  agyAvailable,
+  agyDefaultModel,
+  agyLoading,
+  onRefreshAgyModels,
   nodeCounts,
   flowProjectTitle,
   isExecuting,
@@ -142,6 +154,8 @@ export function StudioInspector({
   onPreviewMedia,
 }: StudioInspectorProps) {
   const [uploading, setUploading] = useState(false);
+  const [polishing, setPolishing] = useState(false);
+  const [customModelMode, setCustomModelMode] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!selectedNodeId || !selectedNodeData) {
@@ -329,17 +343,65 @@ export function StudioInspector({
     (selectedNodeData.model === 'gflow-video-assemble' ||
       selectedNodeData.referenceMode === 'video_assemble');
 
+  const handlePolishPrompt = async () => {
+    if (!selectedNodeId || !selectedNodeData) return;
+    const rawPrompt = selectedNodeData.prompt.trim();
+    if (!rawPrompt) {
+      toast.error('请先输入一段基础描述或草稿');
+      return;
+    }
+    try {
+      setPolishing(true);
+      const kindLabel =
+        selectedNodeData.nodeType === 'image'
+          ? '静态关键帧生图'
+          : selectedNodeData.nodeType === 'video'
+            ? '视频分镜生成'
+            : '配音旁白台词';
+      const instruction =
+        selectedNodeData.nodeType === 'audio'
+          ? `请润色以下配音旁白文案，让语气自然流畅、适合中文口播朗读，直接输出最终文案：\n\n${rawPrompt}`
+          : `请将以下${kindLabel}提示词润色为画面感强、运镜与光影具体的专业提示词（保留原意，强调画面中不要出现乱码文字），直接输出最终提示词正文：\n\n${rawPrompt}`;
+
+      const res = await fetch('/api/agy/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: instruction,
+          model: agyDefaultModel || undefined,
+          contextText: upstreamBadges
+            .filter((b) => b.nodeType === 'note' || b.nodeType === 'text')
+            .map((b) => `上游${b.roleLabel}：${b.title}`),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0 || !json.data?.text) {
+        throw new Error(json.message || 'AI 润色失败');
+      }
+      onUpdateNode(selectedNodeId, {
+        prompt: String(json.data.text).trim(),
+      } as Partial<CanvasNodeData>);
+      toast.success('已通过 Antigravity CLI 润色提示词');
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'AI 润色失败');
+    } finally {
+      setPolishing(false);
+    }
+  };
+
   const runButtonLabel =
     selectedNodeData.nodeType === 'audio' &&
     selectedNodeData.model === 'gflow-edge-tts'
       ? '合成配音（免费）'
       : isVideoAssemble
         ? '开始拼接（免积分）'
-        : selectedNodeData.nodeType === 'image'
-          ? '生成图片'
-          : selectedNodeData.nodeType === 'video'
-            ? '生成视频'
-            : '执行节点';
+        : selectedNodeData.nodeType === 'text'
+          ? '运行 AI 处理'
+          : selectedNodeData.nodeType === 'image'
+            ? '生成图片'
+            : selectedNodeData.nodeType === 'video'
+              ? '生成视频'
+              : '执行节点';
 
   const currentAccept =
     selectedNodeData.nodeType === 'image'
@@ -450,26 +512,147 @@ export function StudioInspector({
         {selectedNodeData.nodeType === 'text' ? (
           <div className="space-y-3">
             <div className="space-y-1">
-              <Label htmlFor="ins-text-model" className="text-[11px] text-slate-600">
-                文本模型（可选，需配置 OpenRouter 密钥）
-              </Label>
-              <Input
-                id="ins-text-model"
-                value={selectedNodeData.model}
-                onChange={(e) =>
-                  onUpdateNode(selectedNodeId, {
-                    model: e.target.value,
-                  } as Partial<CanvasNodeData>)
-                }
-                placeholder="gemini-3-flash"
-                className="h-8 border-slate-300 bg-white text-xs text-slate-900"
-              />
+              <div className="flex items-center justify-between gap-1.5">
+                <Label htmlFor="ins-text-model" className="text-[11px] font-medium text-slate-600">
+                  文本模型
+                </Label>
+                <div className="flex items-center gap-1">
+                  <span
+                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      agyAvailable && agyModels.length > 0
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : agyLoading
+                          ? 'bg-slate-100 text-slate-600'
+                          : 'bg-amber-50 text-amber-700'
+                    }`}
+                  >
+                    {agyAvailable && agyModels.length > 0
+                      ? `Antigravity · ${agyModels.length}`
+                      : agyLoading
+                        ? '读取中…'
+                        : '未检测到 agy'}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="刷新 Antigravity CLI 模型列表"
+                    disabled={agyLoading}
+                    onClick={onRefreshAgyModels}
+                    className="inline-flex h-5 items-center gap-0.5 rounded px-1 text-[10px] text-slate-500 transition hover:bg-slate-100 hover:text-slate-900 disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={`size-2.5 ${agyLoading ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    刷新
+                  </button>
+                </div>
+              </div>
+
+              {agyModels.length > 0 && !customModelMode ? (
+                <Select
+                  value={
+                    agyModels.some((m) => m.id === selectedNodeData.model)
+                      ? selectedNodeData.model
+                      : agyModels.some((m) => m.id === agyDefaultModel)
+                        ? agyDefaultModel
+                        : agyModels[0].id
+                  }
+                  onValueChange={(value) => {
+                    if (value === '__custom__') {
+                      setCustomModelMode(true);
+                      return;
+                    }
+                    onUpdateNode(selectedNodeId, {
+                      model: value,
+                    } as Partial<CanvasNodeData>);
+                  }}
+                >
+                  <SelectTrigger
+                    id="ins-text-model"
+                    size="sm"
+                    className="h-7 w-full border-slate-300 bg-white text-xs text-slate-900"
+                  >
+                    <SelectValue placeholder="选择 Antigravity 模型" />
+                  </SelectTrigger>
+                  <SelectContent className="max-h-72 border-slate-200 bg-white text-slate-900">
+                    {agyModels.map((m) => (
+                      <SelectItem key={m.id} value={m.id} className="text-xs">
+                        {m.label}
+                      </SelectItem>
+                    ))}
+                    <SelectItem value="__custom__" className="text-xs text-slate-500">
+                      自定义模型 ID…
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              ) : (
+                <div className="space-y-1">
+                  <Input
+                    id="ins-text-model"
+                    value={selectedNodeData.model}
+                    onChange={(e) =>
+                      onUpdateNode(selectedNodeId, {
+                        model: e.target.value,
+                      } as Partial<CanvasNodeData>)
+                    }
+                    placeholder={agyDefaultModel || 'gemini-4-hydrogen-medium'}
+                    className="h-7 border-slate-300 bg-white text-xs text-slate-900"
+                  />
+                  {agyModels.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setCustomModelMode(false)}
+                      className="text-[10px] text-indigo-600 hover:underline"
+                    >
+                      返回 Antigravity 模型下拉
+                    </button>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             <div className="space-y-1">
-              <Label htmlFor="ins-text-prompt" className="text-[11px] text-slate-600">
-                指令提示词
-              </Label>
+              <div className="flex items-center justify-between">
+                <Label htmlFor="ins-text-prompt" className="text-[11px] font-medium text-slate-600">
+                  指令提示词
+                </Label>
+                <span className="text-[10px] text-slate-400">
+                  {selectedNodeData.prompt.length} 字
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1 pb-0.5">
+                {[
+                  {
+                    label: '扩写分镜',
+                    tpl: '请根据上游内容扩写为画面感强、包含景别/运镜/光影细节的视频分镜提示词（注明画面中不要出现文字）。',
+                  },
+                  {
+                    label: '生成旁白',
+                    tpl: '请根据上游主题撰写一段自然流畅、约 60–90 字的中文短视频旁白解说词。',
+                  },
+                  {
+                    label: '拆解多镜头',
+                    tpl: '请将上游创意拆解为 3 个连贯的短视频分镜，每个镜头包含画面描述、运镜方式与建议时长。',
+                  },
+                  {
+                    label: '转英文提示词',
+                    tpl: '请将上游分镜说明改写为适合 Google Flow / Veo 使用的高质量英文视频生成提示词，保留原意并强调 NO TEXT IN THE IMAGE。',
+                  },
+                ].map((chip) => (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    onClick={() =>
+                      onUpdateNode(selectedNodeId, {
+                        prompt: chip.tpl,
+                      } as Partial<CanvasNodeData>)
+                    }
+                    className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                  >
+                    {chip.label}
+                  </button>
+                ))}
+              </div>
               <Textarea
                 id="ins-text-prompt"
                 value={selectedNodeData.prompt}
@@ -483,9 +666,20 @@ export function StudioInspector({
               />
             </div>
 
+            {selectedNodeData.status === 'error' &&
+            selectedNodeData.errorMessage ? (
+              <div
+                role="alert"
+                className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
+              >
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                <span className="break-words">{selectedNodeData.errorMessage}</span>
+              </div>
+            ) : null}
+
             <div className="space-y-1">
               <div className="flex items-center justify-between">
-                <Label htmlFor="ins-text-out" className="text-[11px] text-slate-600">
+                <Label htmlFor="ins-text-out" className="text-[11px] font-medium text-slate-600">
                   输出文本（可直接编辑）
                 </Label>
                 {selectedNodeData.plainText ? (
@@ -665,9 +859,26 @@ export function StudioInspector({
                           ? '拼接说明（可选）'
                           : '提示词'}
                     </Label>
-                    <span className="text-[10px] text-slate-400">
-                      {selectedNodeData.prompt.length} 字
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {!isVideoAssemble && agyAvailable ? (
+                        <button
+                          type="button"
+                          disabled={polishing}
+                          onClick={() => void handlePolishPrompt()}
+                          className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50"
+                        >
+                          {polishing ? (
+                            <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                          ) : (
+                            <Sparkles className="size-2.5" aria-hidden="true" />
+                          )}
+                          {polishing ? '润色中…' : 'AI 润色'}
+                        </button>
+                      ) : null}
+                      <span className="text-[10px] text-slate-400">
+                        {selectedNodeData.prompt.length} 字
+                      </span>
+                    </div>
                   </div>
                   {characters.length > 0 && selectedNodeData.nodeType !== 'audio' ? (
                     <div className="flex flex-wrap gap-1 pb-0.5">

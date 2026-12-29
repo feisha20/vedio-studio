@@ -2,7 +2,8 @@ export type WorkflowNodeType = 'note' | 'text' | 'image' | 'video';
 
 export type WorkflowNodeStatus = 'idle' | 'running' | 'success' | 'error';
 
-export type ProviderKind = 'gflow' | 'openrouter' | 'replicate' | 'cyberbara';
+export type ProviderKind = 'agy' | 'gflow' | 'openrouter' | 'replicate' | 'cyberbara';
+export type AiTextProviderMode = 'auto' | 'agy' | 'openrouter' | 'cyberbara';
 export type StorageProviderKind =
   | 'local'
   | 'disabled'
@@ -37,6 +38,12 @@ export interface ProviderSettings {
   gflowDefaultProjectId: string;
   gflowMaxCredits: number;
   gflowBrowserVisibility: GflowBrowserVisibility;
+
+  // Antigravity CLI (official `agy`) settings for AI text/reasoning tasks
+  aiTextProvider: AiTextProviderMode;
+  agyCliPath: string;
+  agyDefaultModel: string;
+  agyTimeoutSec: number;
 
   // Optional external BYOK providers
   openrouterApiKey: string;

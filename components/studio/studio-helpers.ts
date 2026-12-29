@@ -121,6 +121,23 @@ const COMPACT_MODEL_NAMES: Record<string, string> = {
 export function getCompactModelName(model: string): string {
   if (!model) return '';
   if (COMPACT_MODEL_NAMES[model]) return COMPACT_MODEL_NAMES[model];
+  const lower = model.toLowerCase();
+  if (lower === 'gemini-pro-orchestrator-neon') return 'Orchestrator (Neon)';
+  if (lower === 'gemini-pro-orchestrator') return 'Orchestrator (Carbon)';
+  const agyMatch = lower.match(
+    /^(gemini|claude)-(?:4-)?([a-z0-9-]+?)(?:-(5-5))?-(low|medium|high|xhigh|max)$/
+  );
+  if (agyMatch) {
+    const [, family, rawName, ver, effort] = agyMatch;
+    const cap = (s: string) =>
+      s
+        .split('-')
+        .map((part) => (part ? part[0].toUpperCase() + part.slice(1) : ''))
+        .join(' ');
+    const effortLabel = effort === 'xhigh' ? 'XHigh' : cap(effort);
+    const verLabel = ver ? ` ${ver.replace('-', '.')}` : '';
+    return `${cap(family)} ${cap(rawName)}${verLabel} (${effortLabel})`;
+  }
   return model.replace(/^gflow-/, '');
 }
 

@@ -12,6 +12,11 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   gflowMaxCredits: 35,
   gflowBrowserVisibility: 'auto',
 
+  aiTextProvider: 'auto',
+  agyCliPath: '',
+  agyDefaultModel: 'gemini-4-hydrogen-medium',
+  agyTimeoutSec: 180,
+
   openrouterApiKey: '',
   openrouterBaseUrl: 'https://openrouter.ai/api/v1',
   replicateApiToken: '',
@@ -37,6 +42,11 @@ const baseSchema = z.object({
   gflowDefaultProjectId: z.string(),
   gflowMaxCredits: z.number().int().min(0).max(500),
   gflowBrowserVisibility: z.enum(['auto', 'headless', 'headed']),
+
+  aiTextProvider: z.enum(['auto', 'agy', 'openrouter', 'cyberbara']),
+  agyCliPath: z.string(),
+  agyDefaultModel: z.string(),
+  agyTimeoutSec: z.number().int().min(15).max(600),
 
   openrouterApiKey: z.string(),
   openrouterBaseUrl: z.string(),
@@ -189,6 +199,19 @@ export function normalizeProviderSettings(
       ? input.gflowBrowserVisibility
       : 'auto';
 
+  const rawAgyTimeout = Number(input.agyTimeoutSec);
+  const agyTimeoutSec =
+    Number.isFinite(rawAgyTimeout) && rawAgyTimeout >= 15
+      ? Math.min(600, Math.floor(rawAgyTimeout))
+      : DEFAULT_PROVIDER_SETTINGS.agyTimeoutSec;
+
+  const aiTextProvider =
+    input.aiTextProvider === 'agy' ||
+    input.aiTextProvider === 'openrouter' ||
+    input.aiTextProvider === 'cyberbara'
+      ? input.aiTextProvider
+      : 'auto';
+
   const storageProvider =
     input.storageProvider === 'local' ||
     input.storageProvider === 'disabled' ||
@@ -217,6 +240,14 @@ export function normalizeProviderSettings(
         : '',
     gflowMaxCredits,
     gflowBrowserVisibility,
+    aiTextProvider,
+    agyCliPath:
+      typeof input.agyCliPath === 'string' ? input.agyCliPath.trim() : '',
+    agyDefaultModel:
+      typeof input.agyDefaultModel === 'string' && input.agyDefaultModel.trim()
+        ? input.agyDefaultModel.trim()
+        : DEFAULT_PROVIDER_SETTINGS.agyDefaultModel,
+    agyTimeoutSec,
     storageProvider,
   };
 }

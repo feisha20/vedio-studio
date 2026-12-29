@@ -10,6 +10,7 @@ mkdir -p "${MEDIA_DIR}" "${MEDIA_DIR}/generated" "${MEDIA_DIR}/uploads"
 
 export GFLOW_CLI_OUTPUT_DIR="${MEDIA_DIR}"
 export GFLOW_CLI_MCP_INPUT_DIRS="${MEDIA_DIR}"
+export GFLOW_CLI_AGENT_CENTRIC_COMPOSER="${GFLOW_CLI_AGENT_CENTRIC_COMPOSER:-1}"
 
 echo "[gflow:serve] output/input dir: ${MEDIA_DIR}"
 echo "[gflow:serve] listening on http://${HOST}:${PORT}/mcp"

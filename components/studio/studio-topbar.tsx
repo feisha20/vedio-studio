@@ -76,6 +76,7 @@ interface StudioTopbarProps {
   onImportJsonClick: () => void;
   onProjectBound: (projectId: string | null, title: string | null) => void;
   onCharactersChange: (characters: GflowCharacter[]) => void;
+  onSettingsSaved?: () => void;
 }
 
 const STUDIO_STDIO_MCP_SNIPPET = JSON.stringify(
@@ -122,6 +123,7 @@ export function StudioTopbar({
   onImportJsonClick,
   onProjectBound,
   onCharactersChange,
+  onSettingsSaved,
 }: StudioTopbarProps) {
   const [titleDraft, setTitleDraft] = useState(canvasTitle);
   const [status, setStatus] = useState<GflowStatusSnapshot | null>(null);
@@ -140,7 +142,10 @@ export function StudioTopbar({
   const [creatingChar, setCreatingChar] = useState(false);
   const [charName, setCharName] = useState('');
   const [charPrompt, setCharPrompt] = useState('');
+  const [charBodyPrompt, setCharBodyPrompt] = useState('');
   const [charVoice, setCharVoice] = useState('');
+  const [charImageUrl, setCharImageUrl] = useState('');
+  const [uploadingCharImage, setUploadingCharImage] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -269,6 +274,12 @@ export function StudioTopbar({
     void fetchProjects();
   }, [fetchProjects, fetchStatus]);
 
+  useEffect(() => {
+    if (flowProjectId) {
+      void fetchCharacters(flowProjectId, false);
+    }
+  }, [flowProjectId, fetchCharacters]);
+
   const bindProject = async (projectId: string | null, title: string | null) => {
     try {
       const res = await fetch(`/api/canvas/${canvasId}`, {
@@ -323,24 +334,58 @@ export function StudioTopbar({
     }
   };
 
+  const handleUploadCharImage = async (file: File) => {
+    try {
+      setUploadingCharImage(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/canvas/uploads/images', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0 || !json.data?.media?.url) {
+        throw new Error(json.message || '上传角色参考图失败');
+      }
+      setCharImageUrl(String(json.data.media.url));
+      toast.success(`已上传角色头像：${file.name}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '上传角色参考图失败');
+    } finally {
+      setUploadingCharImage(false);
+    }
+  };
+
   const handleCreateCharacter = async () => {
     if (!flowProjectId) {
       toast.error('请先绑定一个 Google Flow 项目');
       return;
     }
-    if (!charName.trim() || !charPrompt.trim()) {
-      toast.error('请填写角色名称和外观描述');
+    const trimmedName = charName.trim();
+    if (!trimmedName) {
+      toast.error('请填写角色名称');
+      return;
+    }
+    if (!charImageUrl && !charPrompt.trim()) {
+      toast.error('请填写外观描述，或上传一张本地角色头像');
       return;
     }
     try {
       setCreatingChar(true);
+      toast.info(
+        charImageUrl
+          ? '正在上传并创建角色…'
+          : '正在通过 Google Flow 生成角色，约需 30–120 秒，请勿关闭页面…'
+      );
       const res = await fetch('/api/gflow/characters', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           projectId: flowProjectId,
-          name: charName.trim(),
-          facePrompt: charPrompt.trim(),
+          name: trimmedName,
+          imageUrl: charImageUrl || undefined,
+          facePrompt: charImageUrl ? undefined : charPrompt.trim(),
+          bodyPrompt: charImageUrl ? undefined : charBodyPrompt.trim() || undefined,
           voice: charVoice || undefined,
         }),
       });
@@ -349,14 +394,48 @@ export function StudioTopbar({
         throw new Error(json.message || '创建角色失败');
       }
       const created = json.data.character as GflowCharacter;
-      const nextList = [created, ...characters];
+      const nextList = [
+        created,
+        ...characters.filter((c) => c.displayName !== created.displayName),
+      ];
       setCharacters(nextList);
       onCharactersChange(nextList);
       setCharName('');
       setCharPrompt('');
+      setCharBodyPrompt('');
+      setCharImageUrl('');
       toast.success(`角色 @${created.displayName} 已创建`);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '创建角色失败');
+      const msg = error instanceof Error ? error.message : '创建角色失败';
+      // Flow may have actually saved the character right before a slow browser/timeout response.
+      try {
+        const checkRes = await fetch(
+          `/api/gflow/characters?projectId=${encodeURIComponent(flowProjectId)}`,
+          { cache: 'no-store' }
+        );
+        const checkJson = await checkRes.json();
+        if (
+          checkJson.code === 0 &&
+          Array.isArray(checkJson.data?.characters)
+        ) {
+          const list = checkJson.data.characters as GflowCharacter[];
+          setCharacters(list);
+          onCharactersChange(list);
+          if (list.some((c) => c.displayName === trimmedName)) {
+            toast.success(
+              `检测到角色 @${trimmedName} 已成功写入 Flow，已为你自动刷新列表`
+            );
+            setCharName('');
+            setCharPrompt('');
+            setCharBodyPrompt('');
+            setCharImageUrl('');
+            return;
+          }
+        }
+      } catch {
+        // fall through to show original error
+      }
+      toast.error(msg);
     } finally {
       setCreatingChar(false);
     }
@@ -811,16 +890,58 @@ export function StudioTopbar({
                     </div>
                   </div>
                   <div className="space-y-1">
-                    <Label htmlFor="char-prompt" className="text-[11px] font-medium text-slate-600">
-                      外观描述
-                    </Label>
-                    <Textarea
-                      id="char-prompt"
-                      value={charPrompt}
-                      onChange={(e) => setCharPrompt(e.target.value)}
-                      placeholder="例如：东亚年轻女建筑师，利落短发，穿极简深色西装外套，自然棚拍光影"
-                      className="min-h-[52px] border-slate-200 bg-white text-xs text-slate-900"
-                    />
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="char-prompt" className="text-[11px] font-medium text-slate-600">
+                        外观描述（或上传本地头像）
+                      </Label>
+                      <label className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 transition hover:bg-indigo-50">
+                        <Upload className="size-2.5" aria-hidden="true" />
+                        {uploadingCharImage
+                          ? '上传中…'
+                          : charImageUrl
+                            ? '更换头像'
+                            : '上传本地头像'}
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (f) void handleUploadCharImage(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    {charImageUrl ? (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] text-emerald-800">
+                        <span className="truncate">已选择本地头像（零图片配额）</span>
+                        <button
+                          type="button"
+                          onClick={() => setCharImageUrl('')}
+                          className="shrink-0 text-[10px] text-slate-500 hover:text-red-600"
+                        >
+                          清除
+                        </button>
+                      </div>
+                    ) : (
+                      <>
+                        <Textarea
+                          id="char-prompt"
+                          value={charPrompt}
+                          onChange={(e) => setCharPrompt(e.target.value)}
+                          placeholder="例如：东亚年轻女建筑师，利落短发，穿极简深色西装外套，自然棚拍光影"
+                          className="min-h-[52px] border-slate-200 bg-white text-xs text-slate-900"
+                        />
+                        <Input
+                          aria-label="服装与体型描述（可选）"
+                          value={charBodyPrompt}
+                          onChange={(e) => setCharBodyPrompt(e.target.value)}
+                          placeholder="服装/体型描述（可选，用于生成三视图）"
+                          className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+                        />
+                      </>
+                    )}
                   </div>
                   <div className="flex items-center justify-between gap-2 pt-0.5">
                     <span className="text-[10px] text-slate-400">
@@ -978,7 +1099,10 @@ export function StudioTopbar({
       <ProviderSettingsDialog
         open={isSettingsOpen}
         onOpenChange={setIsSettingsOpen}
-        onSaved={() => void fetchStatus(false)}
+        onSaved={() => {
+          void fetchStatus(false);
+          onSettingsSaved?.();
+        }}
       />
     </>
   );

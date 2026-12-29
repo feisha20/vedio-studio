@@ -41,6 +41,7 @@ export async function POST(request: Request) {
       imageUrl?: string;
       imagePath?: string;
       facePrompt?: string;
+      bodyPrompt?: string;
       voice?: string;
       personality?: string;
     };
@@ -63,6 +64,7 @@ export async function POST(request: Request) {
       (body.imageUrl ? resolveLocalMediaPathFromUrl(body.imageUrl) : null) ||
       null;
     const facePrompt = body.facePrompt?.trim() || null;
+    const bodyPrompt = body.bodyPrompt?.trim() || null;
 
     if (!imagePath && !facePrompt) {
       return respErr('请提供角色外观描述（facePrompt）或上传本地头像图片。');
@@ -74,6 +76,7 @@ export async function POST(request: Request) {
       name,
       imagePath,
       facePrompt: imagePath ? null : facePrompt,
+      bodyPrompt: imagePath ? null : bodyPrompt,
       voice: body.voice?.trim() || null,
       personality: body.personality?.trim() || null,
     });

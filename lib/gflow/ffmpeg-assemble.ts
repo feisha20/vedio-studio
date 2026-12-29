@@ -155,8 +155,16 @@ export async function assembleVideosWithFfmpeg(
   }
 
   filters.push(
-    `${concatInputs.join('')}concat=n=${clipPaths.length}:v=1:a=1[vout][aclipraw]`
+    `${concatInputs.join('')}concat=n=${clipPaths.length}:v=1:a=1[vconcat][aclipraw]`
   );
+  if (totalDuration >= 2.0) {
+    const fadeOutStart = Math.max(0.5, totalDuration - 0.55).toFixed(3);
+    filters.push(
+      `[vconcat]fade=t=in:st=0:d=0.35,fade=t=out:st=${fadeOutStart}:d=0.55[vout]`
+    );
+  } else {
+    filters.push(`[vconcat]null[vout]`);
+  }
   filters.push(`[aclipraw]volume=${clipVolume.toFixed(3)}[aclip]`);
 
   let currentAudioLabel = 'aclip';
@@ -192,6 +200,16 @@ export async function assembleVideosWithFfmpeg(
     currentAudioLabel = 'aout';
   }
 
+  const audioFadeFilters: string[] = ['alimiter=limit=0.95'];
+  if (totalDuration >= 2.0) {
+    const audioFadeOutStart = Math.max(0.5, totalDuration - 0.55).toFixed(3);
+    audioFadeFilters.push(
+      `afade=t=in:st=0:d=0.25`,
+      `afade=t=out:st=${audioFadeOutStart}:d=0.55`
+    );
+  }
+  filters.push(`[${currentAudioLabel}]${audioFadeFilters.join(',')}[afinal]`);
+
   const outFile = path.resolve(input.outFile);
   await mkdir(path.dirname(outFile), { recursive: true });
 
@@ -201,7 +219,7 @@ export async function assembleVideosWithFfmpeg(
     '-map',
     '[vout]',
     '-map',
-    `[${currentAudioLabel}]`,
+    '[afinal]',
     '-c:v',
     'libx264',
     '-preset',
