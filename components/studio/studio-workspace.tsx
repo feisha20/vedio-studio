@@ -64,6 +64,11 @@ import {
 import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
 import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
 import {
+  buildStoryboardCanvasSubgraph,
+  type StoryboardPlan,
+} from '@/shared/lib/canvas/storyboard';
+import type { ViralBreakdownAnalysis } from '@/lib/video/viral-analyzer';
+import {
   computePipelineExecutionPlan,
   countDownstreamRunnableNodes,
   type PipelineRunMode,
@@ -1171,6 +1176,148 @@ function StudioWorkspaceInner({
     [pushHistory, scheduleSave]
   );
 
+  const handleApplyViralClone = useCallback(
+    (
+      sourceVideoNodeId: string,
+      payload: {
+        analysis: ViralBreakdownAnalysis;
+        plan: StoryboardPlan;
+        strategyNoteHtml: string;
+        breakdownText: string;
+        directorSpec: CanvasDirectorSpec;
+      }
+    ) => {
+      pushHistory();
+      const prevNodes = rawNodesRef.current;
+      const prevEdges = rawEdgesRef.current;
+      const srcNode = prevNodes.find((n) => n.id === sourceVideoNodeId) || null;
+      const templateStrategy = prevNodes.find((n) => n.id === 'note-viral-strategy');
+      const templateReport = prevNodes.find((n) => n.id === 'text-viral-breakdown');
+
+      let nextNodes = [...prevNodes];
+      let nextEdges = [...prevEdges];
+      let anchorNodeId = '';
+      let anchorX = (srcNode?.position.x ?? 60) + 360;
+      let anchorY = srcNode?.position.y ?? 80;
+
+      if (templateStrategy && templateReport) {
+        nextNodes = nextNodes.map((node) => {
+          if (node.id === 'note-viral-strategy') {
+            return {
+              ...node,
+              data: normalizeCanvasNodeData(node.type, {
+                ...(node.data || {}),
+                noteHtml: payload.strategyNoteHtml,
+                directorSpec: payload.directorSpec,
+                status: 'success',
+                costCredits: 0,
+              }),
+            };
+          }
+          if (node.id === 'text-viral-breakdown') {
+            return {
+              ...node,
+              data: normalizeCanvasNodeData(node.type, {
+                ...(node.data || {}),
+                plainText: payload.breakdownText,
+                status: 'success',
+                costCredits: 0,
+              }),
+            };
+          }
+          return node;
+        });
+        anchorNodeId = templateReport.id;
+        anchorX = templateReport.position.x + 340;
+        anchorY = Math.max(40, templateReport.position.y - 120);
+      } else {
+        const suffix = Date.now().toString(36);
+        const strategyId = `note-viral-${suffix}`;
+        const reportId = `text-viral-${suffix}`;
+        const strategyDefaults = createDefaultCanvasNodeData('note', 'zh');
+        const reportDefaults = createDefaultCanvasNodeData('text', 'zh');
+        const baseX = (srcNode?.position.x ?? 60) + 340;
+        const baseY = srcNode?.position.y ?? 80;
+
+        nextNodes.push(
+          {
+            id: strategyId,
+            type: 'note',
+            position: { x: baseX, y: baseY },
+            data: {
+              ...strategyDefaults,
+              title: '爆款拆解与复刻策略',
+              noteHtml: payload.strategyNoteHtml,
+              directorSpec: payload.directorSpec,
+              status: 'success',
+              costCredits: 0,
+            } as CanvasNodeData,
+          },
+          {
+            id: reportId,
+            type: 'text',
+            position: { x: baseX + 340, y: baseY },
+            data: {
+              ...reportDefaults,
+              title: '爆款分镜拆解报告',
+              plainText: payload.breakdownText,
+              status: 'success',
+              costCredits: 0,
+            } as CanvasNodeData,
+          }
+        );
+        nextEdges.push(
+          {
+            id: `e-${sourceVideoNodeId}-${strategyId}`,
+            source: sourceVideoNodeId,
+            target: strategyId,
+            sourceHandle: 'right',
+            targetHandle: 'left',
+            type: 'default',
+          },
+          {
+            id: `e-${strategyId}-${reportId}`,
+            source: strategyId,
+            target: reportId,
+            sourceHandle: 'right',
+            targetHandle: 'left',
+            type: 'default',
+          }
+        );
+        anchorNodeId = reportId;
+        anchorX = baseX + 680;
+        anchorY = Math.max(40, baseY - 120);
+      }
+
+      const sub = buildStoryboardCanvasSubgraph(payload.plan, {
+        anchorX,
+        anchorY,
+        sourceNodeId: anchorNodeId,
+        flowProjectId,
+        existingCharacters: characters,
+        includeCharacters: payload.plan.characters.length > 0,
+        includeVoiceover: Boolean(payload.plan.voiceoverText.trim()),
+        directorSpec: payload.directorSpec,
+      });
+
+      const mergedNodes = autoLayoutCanvasGraph(
+        [...nextNodes, ...sub.nodes],
+        [...nextEdges, ...sub.edges]
+      );
+      const mergedEdges = [...nextEdges, ...sub.edges];
+
+      setRawNodes(mergedNodes);
+      setRawEdges(mergedEdges);
+      scheduleSave();
+      setTimeout(() => void fitView({ padding: 0.16, duration: 400 }), 120);
+
+      toast.success(
+        `已拆解爆款并生成 ${payload.plan.shots.length} 镜复刻工作流（共 +${sub.nodes.length} 节点）`
+      );
+    },
+    [characters, fitView, flowProjectId, pushHistory, scheduleSave]
+  );
+
   const handleAddNode = useCallback(
     (type: CanvasNodeType) => {
       pushHistory();
@@ -2023,6 +2170,7 @@ function StudioWorkspaceInner({
               });
             }}
             onApplyDirectorSpec={handleApplyDirectorSpec}
+            onApplyViralClone={handleApplyViralClone}
             onOpenStoryboardDialog={() => {
               setAiPanelOpen(true);
               setAiQueuedPrompt({

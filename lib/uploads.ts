@@ -14,6 +14,8 @@ export interface UploadedMediaPayload {
   contentType: string;
   size: number;
   deduped: boolean;
+  durationSec?: number | null;
+  localPath?: string;
 }
 
 const IMAGE_MIME_TO_EXT: Record<string, string> = {
@@ -32,6 +34,68 @@ const VIDEO_MIME_TO_EXT: Record<string, string> = {
   'video/mp4': 'mp4',
   'video/quicktime': 'mov',
   'video/webm': 'webm',
+  'video/x-m4v': 'mp4',
+  'video/m4v': 'mp4',
+  'video/x-matroska': 'mkv',
+  'video/mpeg': 'mp4',
+};
+
+const ALLOWED_EXT_BY_TYPE: Record<'image' | 'video' | 'audio', Record<string, string>> = {
+  image: {
+    jpg: 'jpg',
+    jpeg: 'jpg',
+    png: 'png',
+    webp: 'webp',
+    gif: 'gif',
+    svg: 'svg',
+    avif: 'avif',
+    heic: 'heic',
+    heif: 'heif',
+  },
+  video: {
+    mp4: 'mp4',
+    mov: 'mov',
+    webm: 'webm',
+    m4v: 'mp4',
+    mkv: 'mkv',
+  },
+  audio: {
+    mp3: 'mp3',
+    wav: 'wav',
+    m4a: 'm4a',
+    aac: 'aac',
+    ogg: 'ogg',
+    flac: 'flac',
+    webm: 'webm',
+  },
+};
+
+const EXT_TO_FALLBACK_MIME: Record<'image' | 'video' | 'audio', Record<string, string>> = {
+  image: {
+    jpg: 'image/jpeg',
+    png: 'image/png',
+    webp: 'image/webp',
+    gif: 'image/gif',
+    svg: 'image/svg+xml',
+    avif: 'image/avif',
+    heic: 'image/heic',
+    heif: 'image/heif',
+  },
+  video: {
+    mp4: 'video/mp4',
+    mov: 'video/quicktime',
+    webm: 'video/webm',
+    mkv: 'video/x-matroska',
+  },
+  audio: {
+    mp3: 'audio/mpeg',
+    wav: 'audio/wav',
+    m4a: 'audio/mp4',
+    aac: 'audio/aac',
+    ogg: 'audio/ogg',
+    flac: 'audio/flac',
+    webm: 'audio/webm',
+  },
 };
 
 const AUDIO_MIME_TO_EXT: Record<string, string> = {
@@ -88,9 +152,18 @@ export async function uploadCanvasMedia({
   let formData: FormData;
   try {
     formData = await request.formData();
-  } catch {
-    throw new Error('Invalid multipart form-data body');
+  } catch (err) {
+    console.error(`[uploadCanvasMedia:${mediaType}] formData parse failed:`, err);
+    throw new Error(
+      '上传数据解析失败（可能是文件过大或传输中断），请确认文件未超过大小上限后重试。'
+    );
   }
+
+  const rawDurationSec = Number(formData.get('durationSec'));
+  const durationSec =
+    Number.isFinite(rawDurationSec) && rawDurationSec > 0
+      ? Math.round(rawDurationSec * 100) / 100
+      : null;
 
   const settings = normalizeProviderSettings(
     settingsOverride || {
@@ -140,21 +213,39 @@ export async function uploadCanvasMedia({
       : mediaType === 'video'
         ? VIDEO_MIME_TO_EXT
         : AUDIO_MIME_TO_EXT;
-  const ext = extMap[contentType] || normalizeExtFromFilename(file.name);
+  const allowedExtMap = ALLOWED_EXT_BY_TYPE[mediaType];
+  const rawExt = normalizeExtFromFilename(file.name);
+  const mappedMimeExt = contentType && Object.prototype.hasOwnProperty.call(extMap, contentType)
+    ? extMap[contentType]
+    : '';
+  const fallbackExt =
+    !mappedMimeExt && (!contentType || contentType === 'application/octet-stream')
+      ? allowedExtMap[rawExt] || ''
+      : '';
 
-  if (
-    contentType &&
-    !Object.prototype.hasOwnProperty.call(extMap, contentType)
-  ) {
-    throw new Error(`Unsupported ${mediaType} type: ${contentType}`);
+  if (!mappedMimeExt && !fallbackExt) {
+    const label = mediaType === 'video' ? '视频' : mediaType === 'image' ? '图片' : '音频';
+    const detail =
+      contentType && contentType !== 'application/octet-stream'
+        ? contentType
+        : file.name || '未知格式';
+    throw new Error(`不支持的${label}格式：${detail}`);
   }
+
+  const ext = mappedMimeExt || fallbackExt;
+  const resolvedContentType =
+    mappedMimeExt
+      ? contentType
+      : EXT_TO_FALLBACK_MIME[mediaType][ext] || `${mediaType}/${ext}`;
 
   if (file.size <= 0) {
     throw new Error(`${mediaType} file is empty`);
   }
 
   if (file.size > maxSizeBytes) {
-    throw new Error(`${mediaType} file exceeds ${maxSizeBytes} bytes`);
+    throw new Error(
+      `文件大小超过上限（最大 ${Math.round(maxSizeBytes / (1024 * 1024))} MB，当前 ${(file.size / (1024 * 1024)).toFixed(1)} MB）。`
+    );
   }
 
   const body = new Uint8Array(await file.arrayBuffer());
@@ -174,9 +265,11 @@ export async function uploadCanvasMedia({
     return {
       url: saved.url,
       key: saved.key,
-      contentType: contentType || `${mediaType}/${ext}`,
+      contentType: resolvedContentType,
       size: file.size,
       deduped: saved.deduped,
+      durationSec,
+      localPath: saved.absPath,
     };
   }
 
@@ -190,18 +283,24 @@ export async function uploadCanvasMedia({
       return {
         url: saved.url,
         key: saved.key,
-        contentType: contentType || `audio/${ext}`,
+        contentType: resolvedContentType,
         size: file.size,
         deduped: saved.deduped,
+        durationSec,
+        localPath: saved.absPath,
       };
     }
 
-    return uploadCyberbaraMedia({
+    const uploaded = await uploadCyberbaraMedia({
       apiKey: settings.cyberbaraApiKey,
       baseUrl: settings.cyberbaraBaseUrl,
       mediaType,
       file,
     });
+    return {
+      ...uploaded,
+      durationSec,
+    };
   }
 
   const storageManager = getStorageManagerFromSettings(settings);
@@ -224,16 +323,17 @@ export async function uploadCanvasMedia({
     return {
       url: publicUrl,
       key,
-      contentType,
+      contentType: resolvedContentType,
       size: file.size,
       deduped: true,
+      durationSec,
     };
   }
 
   const result = await storageManager.uploadFile({
     body,
     key,
-    contentType,
+    contentType: resolvedContentType,
     disposition: 'inline',
   });
 
@@ -244,8 +344,9 @@ export async function uploadCanvasMedia({
   return {
     url: result.url,
     key: result.key,
-    contentType,
+    contentType: resolvedContentType,
     size: file.size,
     deduped: false,
+    durationSec,
   };
 }

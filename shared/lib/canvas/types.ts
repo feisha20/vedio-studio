@@ -333,6 +333,9 @@ export interface CanvasVideoNodeData extends CanvasNodeBaseData {
   duration: string;
   maxCredits?: number | null;
   assembleOptions?: CanvasAssembleOptions;
+  sourceUrl?: string | null;
+  sourceTitle?: string | null;
+  sourceSubtitle?: string | null;
 }
 
 export interface CanvasAudioNodeData extends CanvasNodeBaseData {
@@ -954,6 +957,15 @@ export function normalizeCanvasNodeData(
         duration: record.duration,
       }),
       maxCredits: normalizeCanvasNumber(record.maxCredits),
+      ...(record.sourceUrl !== undefined
+        ? { sourceUrl: normalizeCanvasNullableText(record.sourceUrl) }
+        : {}),
+      ...(record.sourceTitle !== undefined
+        ? { sourceTitle: normalizeCanvasNullableText(record.sourceTitle) }
+        : {}),
+      ...(record.sourceSubtitle !== undefined
+        ? { sourceSubtitle: normalizeCanvasNullableText(record.sourceSubtitle) }
+        : {}),
       ...(record.assembleOptions !== undefined ||
       base.model === 'gflow-video-assemble' ||
       record.referenceMode === 'video_assemble'
@@ -1123,6 +1135,9 @@ export function applyCanvasNodePatchToData(
       duration: data.duration,
       maxCredits: data.maxCredits,
       assembleOptions: data.assembleOptions,
+      ...(data.sourceUrl !== undefined ? { sourceUrl: data.sourceUrl } : {}),
+      ...(data.sourceTitle !== undefined ? { sourceTitle: data.sourceTitle } : {}),
+      ...(data.sourceSubtitle !== undefined ? { sourceSubtitle: data.sourceSubtitle } : {}),
     };
   }
 
@@ -1227,6 +1242,9 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
       duration: data.duration,
       maxCredits: data.maxCredits,
       assembleOptions: data.assembleOptions,
+      ...(data.sourceUrl !== undefined ? { sourceUrl: data.sourceUrl } : {}),
+      ...(data.sourceTitle !== undefined ? { sourceTitle: data.sourceTitle } : {}),
+      ...(data.sourceSubtitle !== undefined ? { sourceSubtitle: data.sourceSubtitle } : {}),
     };
   }
 

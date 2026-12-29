@@ -57,6 +57,10 @@ import {
   normalizeCanvasImageSettingsForModel,
   normalizeCanvasVideoSettingsForModel,
 } from '@/shared/lib/canvas/model-options';
+import type {
+  ViralBreakdownAnalysis,
+} from '@/lib/video/viral-analyzer';
+import type { StoryboardPlan } from '@/shared/lib/canvas/storyboard';
 import {
   normalizeCanvasAssembleOptions,
   normalizeCanvasDirectorSpec,
@@ -112,6 +116,16 @@ interface StudioInspectorProps {
   onOpenStoryboardForNode?: (nodeId: string, initialText: string) => void;
   onOpenStoryboardDialog?: () => void;
   onApplyDirectorSpec?: (noteNodeId: string, spec: CanvasDirectorSpec) => void;
+  onApplyViralClone?: (
+    sourceVideoNodeId: string,
+    payload: {
+      analysis: ViralBreakdownAnalysis;
+      plan: StoryboardPlan;
+      strategyNoteHtml: string;
+      breakdownText: string;
+      directorSpec: CanvasDirectorSpec;
+    }
+  ) => void;
   isExecuting: boolean;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -171,6 +185,7 @@ export function StudioInspector({
   onOpenStoryboardForNode,
   onOpenStoryboardDialog,
   onApplyDirectorSpec,
+  onApplyViralClone,
   isExecuting,
   onUpdateNode,
   onDeleteNode,
@@ -183,6 +198,13 @@ export function StudioInspector({
 }: StudioInspectorProps) {
   const [uploading, setUploading] = useState(false);
   const [uploadingBgm, setUploadingBgm] = useState(false);
+  const [videoUrlInput, setVideoUrlInput] = useState('');
+  const [importingVideoUrl, setImportingVideoUrl] = useState(false);
+  const [viralAdaptPrompt, setViralAdaptPrompt] = useState('');
+  const [viralShotCount, setViralShotCount] = useState<string>('auto');
+  const [viralQuality, setViralQuality] = useState<'draft' | 'hq'>('draft');
+  const [analyzingViral, setAnalyzingViral] = useState(false);
+  const [viralStatusText, setViralStatusText] = useState('');
   const [polishing, setPolishing] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -326,6 +348,165 @@ export function StudioInspector({
     selectedNodeData.status === 'running' ||
     selectedNodeData.status === 'queued';
 
+  const handleImportVideoUrl = async () => {
+    if (selectedNodeData.nodeType !== 'video') return;
+    const rawUrl = (videoUrlInput || selectedNodeData.sourceUrl || '').trim();
+    if (!rawUrl) {
+      toast.error('请先粘贴视频链接 URL');
+      return;
+    }
+    try {
+      setImportingVideoUrl(true);
+      const res = await fetch('/api/canvas/uploads/video-url', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: rawUrl }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0 || !json.data?.media?.url) {
+        throw new Error(json.message || '拉取视频链接失败');
+      }
+      const media = json.data.media as CanvasNodeMedia;
+      const meta = (json.data.meta || {}) as {
+        sourceUrl?: string;
+        title?: string | null;
+        subtitleText?: string | null;
+        aspectRatio?: '16:9' | '9:16';
+      };
+      onUpdateNode(selectedNodeId, {
+        video: media,
+        videoHistory: [
+          media,
+          ...selectedNodeData.videoHistory.filter((i) => i.url !== media.url),
+        ],
+        selectedVideoIndex: 0,
+        inputMode: 'upload',
+        aspectRatio: meta.aspectRatio || selectedNodeData.aspectRatio,
+        sourceUrl: meta.sourceUrl || rawUrl,
+        sourceTitle: meta.title || null,
+        sourceSubtitle: meta.subtitleText || null,
+        status: 'success',
+        errorMessage: null,
+      } as Partial<CanvasNodeData>);
+      setVideoUrlInput(meta.sourceUrl || rawUrl);
+      toast.success(
+        meta.title
+          ? `已拉取参考视频：${meta.title.slice(0, 28)}`
+          : '已成功拉取并导入参考视频'
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '拉取视频链接失败');
+    } finally {
+      setImportingVideoUrl(false);
+    }
+  };
+
+  const handleAnalyzeViralVideo = async () => {
+    if (selectedNodeData.nodeType !== 'video' || !selectedNodeData.video?.url) {
+      toast.error('请先导入或生成一个参考视频');
+      return;
+    }
+    if (!onApplyViralClone) return;
+    try {
+      setAnalyzingViral(true);
+      setViralStatusText('正在准备参考视频与抽帧环境…');
+      const imageResolution: '1K' | '2K' = viralQuality === 'hq' ? '2K' : '1K';
+      const videoResolution: '360p' | '720p' | '1080p' =
+        viralQuality === 'hq' ? '720p' : '360p';
+      const res = await fetch('/api/canvas/viral-clone', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoUrl: selectedNodeData.video.url,
+          videoLocalPath: selectedNodeData.video.localPath || null,
+          sourceUrl: selectedNodeData.sourceUrl || null,
+          sourceTitle: selectedNodeData.sourceTitle || null,
+          sourceSubtitle: selectedNodeData.sourceSubtitle || null,
+          adaptPrompt: viralAdaptPrompt.trim() || null,
+          targetShotCount:
+            viralShotCount === 'auto' ? 'auto' : Number(viralShotCount),
+          imageResolution,
+          videoResolution,
+          existingCharacters: characters.map((c) => ({
+            entityId: c.entityId,
+            displayName: c.displayName,
+          })),
+          model: agyDefaultModel || undefined,
+        }),
+      });
+      if (!res.ok || !res.body) {
+        throw new Error('无法连接爆款拆解接口');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let gotResult = false;
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const blocks = buffer.split('\n\n');
+        buffer = blocks.pop() || '';
+        for (const block of blocks) {
+          const lines = block.split('\n');
+          let eventName = 'message';
+          let dataLine = '';
+          for (const line of lines) {
+            if (line.startsWith('event:')) eventName = line.slice(6).trim();
+            else if (line.startsWith('data:')) dataLine += line.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          const payload = JSON.parse(dataLine) as {
+            text?: string;
+            message?: string;
+            analysis?: ViralBreakdownAnalysis;
+            plan?: StoryboardPlan;
+            meta?: { aspectRatio?: '16:9' | '9:16' };
+            strategyNoteHtml?: string;
+            breakdownText?: string;
+          };
+          if (eventName === 'status' && payload.text) {
+            setViralStatusText(payload.text);
+          } else if (eventName === 'error') {
+            throw new Error(payload.message || '爆款拆解失败');
+          } else if (
+            eventName === 'result' &&
+            payload.analysis &&
+            payload.plan &&
+            payload.strategyNoteHtml &&
+            payload.breakdownText
+          ) {
+            gotResult = true;
+            onApplyViralClone(selectedNodeId, {
+              analysis: payload.analysis,
+              plan: payload.plan,
+              strategyNoteHtml: payload.strategyNoteHtml,
+              breakdownText: payload.breakdownText,
+              directorSpec: {
+                aspectRatio:
+                  payload.meta?.aspectRatio ||
+                  (selectedNodeData.aspectRatio === '9:16' ? '9:16' : '16:9'),
+                imageResolution,
+                videoResolution,
+              },
+            });
+          }
+        }
+      }
+
+      if (!gotResult) {
+        throw new Error('拆解流已结束但未返回结果，请重试');
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : '爆款视频拆解失败');
+    } finally {
+      setAnalyzingViral(false);
+      setViralStatusText('');
+    }
+  };
+
   const handleUploadBgm = async (file: File) => {
     if (selectedNodeData.nodeType !== 'video') return;
     try {
@@ -369,6 +550,11 @@ export function StudioInspector({
       return;
     }
 
+    if (nodeType === 'video' && file.size > 100 * 1024 * 1024) {
+      toast.error('视频文件不能超过 100 MB');
+      return;
+    }
+
     const endpoint =
       nodeType === 'image' || nodeType === 'character'
         ? '/api/canvas/uploads/images'
@@ -381,7 +567,13 @@ export function StudioInspector({
       const formData = new FormData();
       formData.append('file', file);
       const res = await fetch(endpoint, { method: 'POST', body: formData });
-      const json = await res.json();
+      const rawText = await res.text();
+      let json: { code?: number; message?: string; data?: { media?: CanvasNodeMedia } } = {};
+      try {
+        json = rawText ? (JSON.parse(rawText) as typeof json) : {};
+      } catch {
+        throw new Error(res.ok ? '上传响应格式异常，请重试。' : `上传失败（HTTP ${res.status}）`);
+      }
       if (!res.ok || json.code !== 0) {
         throw new Error(json.message || '上传失败');
       }
@@ -1551,6 +1743,50 @@ export function StudioInspector({
                     保存在 data/media/，支持零配置流式播放
                   </div>
                 </button>
+
+                {selectedNodeData.nodeType === 'video' ? (
+                  <div className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                    <Label
+                      htmlFor="ins-video-url"
+                      className="text-[11px] font-medium text-slate-700"
+                    >
+                      或粘贴视频 URL 一键拉取
+                    </Label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        id="ins-video-url"
+                        value={videoUrlInput || selectedNodeData.sourceUrl || ''}
+                        onChange={(e) => setVideoUrlInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && !importingVideoUrl) {
+                            e.preventDefault();
+                            void handleImportVideoUrl();
+                          }
+                        }}
+                        placeholder="https://... (MP4 直链或主流平台链接)"
+                        className="h-7 border-slate-300 bg-white text-[11px] text-slate-900"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={importingVideoUrl}
+                        onClick={() => void handleImportVideoUrl()}
+                        className="h-7 shrink-0 bg-indigo-600 px-2.5 text-[11px] text-white hover:bg-indigo-700"
+                      >
+                        {importingVideoUrl ? (
+                          <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          '拉取'
+                        )}
+                      </Button>
+                    </div>
+                    {selectedNodeData.sourceTitle ? (
+                      <p className="truncate text-[10px] text-slate-500">
+                        已导入：{selectedNodeData.sourceTitle}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
               </div>
             ) : (
               <div className="space-y-3">
@@ -2382,6 +2618,84 @@ export function StudioInspector({
               >
                 <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
                 <span className="break-words">{selectedNodeData.errorMessage}</span>
+              </div>
+            ) : null}
+
+            {/* Viral Clone Breakdown Action (for any video node with media) */}
+            {selectedNodeData.nodeType === 'video' &&
+            selectedNodeData.video?.url &&
+            !isVideoAssemble &&
+            onApplyViralClone ? (
+              <div className="space-y-2 rounded-lg border border-fuchsia-200/90 bg-fuchsia-50/50 p-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-semibold text-fuchsia-950">
+                    复制爆款 · AI 拆解复刻
+                  </span>
+                  <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-medium text-fuchsia-700">
+                    0 积分
+                  </span>
+                </div>
+                <Textarea
+                  value={viralAdaptPrompt}
+                  onChange={(e) => setViralAdaptPrompt(e.target.value)}
+                  placeholder="可选：填写替换主题/主角/卖点（留空则按原爆款结构复刻）"
+                  className="min-h-[54px] resize-y border-fuchsia-200 bg-white text-[11px] leading-4 text-slate-900 placeholder:text-slate-400"
+                />
+                <div className="grid grid-cols-2 gap-1.5">
+                  <div className="space-y-0.5">
+                    <Label className="text-[10px] text-slate-600">镜头数</Label>
+                    <Select
+                      value={viralShotCount}
+                      onValueChange={setViralShotCount}
+                    >
+                      <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="border-slate-200 bg-white text-slate-900">
+                        <SelectItem value="auto" className="text-xs">自动匹配原片</SelectItem>
+                        <SelectItem value="3" className="text-xs">3 镜头</SelectItem>
+                        <SelectItem value="4" className="text-xs">4 镜头</SelectItem>
+                        <SelectItem value="6" className="text-xs">6 镜头</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-0.5">
+                    <Label className="text-[10px] text-slate-600">复刻规格</Label>
+                    <Select
+                      value={viralQuality}
+                      onValueChange={(v) => setViralQuality(v as 'draft' | 'hq')}
+                    >
+                      <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent className="border-slate-200 bg-white text-slate-900">
+                        <SelectItem value="draft" className="text-xs">试跑 1K / 360p</SelectItem>
+                        <SelectItem value="hq" className="text-xs">高清 2K / 720p</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={analyzingViral}
+                  onClick={() => void handleAnalyzeViralVideo()}
+                  className="h-8 w-full gap-1.5 bg-fuchsia-600 text-xs font-medium text-white hover:bg-fuchsia-700"
+                >
+                  {analyzingViral ? (
+                    <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="size-3.5" aria-hidden="true" />
+                  )}
+                  {analyzingViral
+                    ? 'AI 正在拆解视频…'
+                    : 'AI 拆解并生成复制爆款工作流'}
+                </Button>
+                {viralStatusText ? (
+                  <p className="text-[10px] leading-4 text-fuchsia-800">
+                    {viralStatusText}
+                  </p>
+                ) : null}
               </div>
             ) : null}
 

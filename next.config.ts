@@ -8,6 +8,9 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   output: process.env.VERCEL ? undefined : 'standalone',
   outputFileTracingRoot: path.resolve(process.cwd()),
+  experimental: {
+    middlewareClientMaxBodySize: '120mb',
+  },
   images: {
     unoptimized: true,
     remotePatterns: [

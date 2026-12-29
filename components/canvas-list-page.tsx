@@ -119,6 +119,7 @@ const BADGE_TONE_BY_ID: Record<string, string> = {
   'i2v-first-last': 'border-emerald-200 bg-emerald-50 text-emerald-700',
   'storyboard-film': 'border-amber-200 bg-amber-50 text-amber-800',
   'video-extend-edit': 'border-rose-200 bg-rose-50 text-rose-700',
+  'viral-clone': 'border-fuchsia-200 bg-fuchsia-50 text-fuchsia-700',
 };
 
 export function CanvasListPage({
@@ -416,7 +417,7 @@ export function CanvasListPage({
                 开箱即用 · 无需配置第三方密钥
               </span>
             </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               {templates.map((tpl) => (
                 <button
                   key={tpl.id}

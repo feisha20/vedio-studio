@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { uploadCanvasMedia } from '@/lib/uploads';
 
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
+const MAX_FILE_SIZE_BYTES = 100 * 1024 * 1024;
 
 export async function POST(request: Request) {
   try {

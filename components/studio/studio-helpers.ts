@@ -192,7 +192,11 @@ export function getNodeFooterSummary(data: CanvasNodeData): string {
       .join(' · ');
   }
   const vid = data as CanvasVideoNodeData;
-  if (vid.inputMode === 'upload') return '本地上传视频';
+  if (vid.inputMode === 'upload') {
+    return vid.sourceUrl
+      ? `链接导入视频 · ${vid.aspectRatio || '16:9'}`
+      : '本地上传视频';
+  }
   if (
     vid.model === 'gflow-video-assemble' ||
     vid.referenceMode === 'video_assemble'
