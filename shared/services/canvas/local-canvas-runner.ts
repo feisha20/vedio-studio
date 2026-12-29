@@ -16,6 +16,7 @@ import {
   cancelComfyPrompt,
   downloadComfyOutput,
   injectComfyWorkflowInputs,
+  isTransientComfyNetworkError,
   pollComfyPrompt,
   prepareComfyVideoPrompt,
   submitComfyPrompt,
@@ -1614,6 +1615,8 @@ export async function queryLocalCanvasNodeRun({
           status: 'running',
           responsePayload: {
             ...(run.responsePayload || {}),
+            consecutivePollErrors: 0,
+            firstPollErrorAt: null,
             statusMessage: polled.statusMessage,
           },
         });
@@ -1685,6 +1688,44 @@ export async function queryLocalCanvasNodeRun({
         revision: updatedCanvas?.revision ?? null,
       };
     } catch (err) {
+      const prevPayload = (run.responsePayload || {}) as Record<string, unknown>;
+      const prevCount =
+        typeof prevPayload.consecutivePollErrors === 'number' &&
+        Number.isFinite(prevPayload.consecutivePollErrors)
+          ? prevPayload.consecutivePollErrors
+          : 0;
+      const firstErrAt =
+        typeof prevPayload.firstPollErrorAt === 'number' &&
+        Number.isFinite(prevPayload.firstPollErrorAt)
+          ? prevPayload.firstPollErrorAt
+          : Date.now();
+      const nextCount = prevCount + 1;
+      const elapsedMs = Date.now() - firstErrAt;
+
+      if (
+        isTransientComfyNetworkError(err) &&
+        nextCount < 12 &&
+        elapsedMs < 120_000
+      ) {
+        const nextRun = await updateLocalCanvasRun({
+          canvasId,
+          runId: run.id,
+          status: 'running',
+          responsePayload: {
+            ...prevPayload,
+            consecutivePollErrors: nextCount,
+            firstPollErrorAt: firstErrAt,
+            statusMessage: `ComfyUI 隧道短暂波动，正在等待重连恢复（第 ${nextCount} 次重试，云端继续渲染中）…`,
+          },
+        });
+        const latestCanvas = await findLocalCanvasDocumentById(canvasId);
+        return {
+          run: nextRun || run,
+          nodePatch: null,
+          revision: latestCanvas?.revision ?? null,
+        };
+      }
+
       unregisterComfyPromptTask(promptId);
       const msg = err instanceof Error ? err.message : String(err);
       const finishedAt = nowIso();

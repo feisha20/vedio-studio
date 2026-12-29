@@ -11,6 +11,7 @@ import {
   downloadComfyOutput,
   injectComfyWorkflowInputs,
   isMiniMaxH3Workflow,
+  isTransientComfyNetworkError,
   pollComfyPrompt,
   prepareComfyVideoPrompt,
   sanitizePromptForComfyVideo,
@@ -605,4 +606,78 @@ test('ComfyUI multi-node progress map isolates prompt_ids, queue positions, and 
   assert.deepEqual(Object.keys(c2.nodeProgress), ['node-c']);
   assert.equal(c2.activeNodeId, null);
   assert.equal(c2.activeNodeTitle, '其他画布 · 分镜1');
+});
+
+test('isTransientComfyNetworkError classifies transient timeouts/sockets accurately', () => {
+  const timeoutErr = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+  assert.equal(isTransientComfyNetworkError(timeoutErr), true);
+  assert.equal(isTransientComfyNetworkError(new Error('fetch failed')), true);
+  assert.equal(
+    isTransientComfyNetworkError(
+      Object.assign(new Error('request error'), { cause: { code: 'ECONNRESET' } })
+    ),
+    true
+  );
+  assert.equal(
+    isTransientComfyNetworkError(new Error('从 ComfyUI 下载生成视频失败（HTTP 400）。')),
+    false
+  );
+  assert.equal(isTransientComfyNetworkError(new Error('validation failed')), false);
+});
+
+test('downloadComfyOutput retries transient 503/socket errors and fails fast on 404', async () => {
+  let mode: 'flaky' | 'not_found' = 'flaky';
+  let calls = 0;
+
+  const server = createServer((req, res) => {
+    calls += 1;
+    if (mode === 'not_found') {
+      res.writeHead(404);
+      res.end('missing');
+      return;
+    }
+    if (calls === 1) {
+      res.writeHead(503);
+      res.end('busy');
+      return;
+    }
+    if (calls === 2) {
+      req.socket.destroy();
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'video/mp4' });
+    res.end(Buffer.from('RETRY_OK_MP4'));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const out = await downloadComfyOutput(
+      baseUrl,
+      undefined,
+      { filename: 'test.mp4', subfolder: 'video', type: 'output' },
+      { maxAttempts: 3, retryDelayMs: 10, timeoutMs: 2_000 }
+    );
+    assert.equal(calls, 3);
+    assert.equal(out.ext, 'mp4');
+    assert.equal(out.buffer.toString('utf8'), 'RETRY_OK_MP4');
+
+    mode = 'not_found';
+    calls = 0;
+    await assert.rejects(
+      () =>
+        downloadComfyOutput(
+          baseUrl,
+          undefined,
+          { filename: 'missing.mp4', subfolder: '', type: 'output' },
+          { maxAttempts: 3, retryDelayMs: 10, timeoutMs: 2_000 }
+        ),
+      /HTTP 404/
+    );
+    assert.equal(calls, 1);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
 });

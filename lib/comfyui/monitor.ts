@@ -490,6 +490,7 @@ interface MonitorHub {
   activePromptId: string | null;
   promptExecState: Map<string, PromptExecState>;
   queuePollInFlight: boolean;
+  consecutivePollFailures: number;
   ws: WebSocket | null;
   lastCrystoolsAt: number;
   lastEmitAt: number;
@@ -687,7 +688,7 @@ async function pollQueueOnly(hub: MonitorHub) {
   try {
     const queueRes = await fetch(`${hub.baseUrl}/queue`, {
       headers,
-      signal: AbortSignal.timeout(4_000),
+      signal: AbortSignal.timeout(10_000),
       cache: 'no-store',
     });
     if (!queueRes.ok) return;
@@ -825,7 +826,7 @@ async function refreshWorkflowLabels(hub: MonitorHub) {
 
 async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
   if (hub.disposed) return;
-  if (onlyIfNoCrystools && Date.now() - hub.lastCrystoolsAt < 5_000) {
+  if (onlyIfNoCrystools && Date.now() - hub.lastCrystoolsAt < 12_000) {
     return;
   }
   const headers: Record<string, string> = hub.authToken
@@ -835,12 +836,12 @@ async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
     const [statsRes, queueRes] = await Promise.all([
       fetch(`${hub.baseUrl}/system_stats`, {
         headers,
-        signal: AbortSignal.timeout(4_000),
+        signal: AbortSignal.timeout(10_000),
         cache: 'no-store',
       }),
       fetch(`${hub.baseUrl}/queue`, {
         headers,
-        signal: AbortSignal.timeout(4_000),
+        signal: AbortSignal.timeout(10_000),
         cache: 'no-store',
       }).catch(() => null),
     ]);
@@ -883,7 +884,8 @@ async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
       recomputeNodeProgress(hub);
     }
 
-    const useFallback = Date.now() - hub.lastCrystoolsAt >= 5_000;
+    const useFallback = Date.now() - hub.lastCrystoolsAt >= 12_000;
+    hub.consecutivePollFailures = 0;
     hub.snapshot = {
       ...hub.snapshot,
       connected: true,
@@ -915,7 +917,11 @@ async function pollSystemStats(hub: MonitorHub, onlyIfNoCrystools: boolean) {
     broadcast(hub, true);
   } catch (err) {
     if (hub.disposed) return;
-    if (Date.now() - hub.lastCrystoolsAt >= 5_000) {
+    hub.consecutivePollFailures += 1;
+    if (
+      Date.now() - hub.lastCrystoolsAt >= 12_000 &&
+      hub.consecutivePollFailures >= 2
+    ) {
       hub.snapshot = {
         ...hub.snapshot,
         connected: false,
@@ -1079,7 +1085,7 @@ function connectWs(hub: MonitorHub) {
   ws.onclose = () => {
     if (hub.ws === ws) hub.ws = null;
     if (hub.disposed) return;
-    if (Date.now() - hub.lastCrystoolsAt >= 5_000) {
+    if (Date.now() - hub.lastCrystoolsAt >= 12_000) {
       hub.snapshot = {
         ...hub.snapshot,
         connected: false,
@@ -1156,6 +1162,7 @@ export function subscribeComfyMonitor(
       activePromptId: null,
       promptExecState: new Map(),
       queuePollInFlight: false,
+      consecutivePollFailures: 0,
       ws: null,
       lastCrystoolsAt: 0,
       lastEmitAt: 0,

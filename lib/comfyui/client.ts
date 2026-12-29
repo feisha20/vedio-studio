@@ -626,6 +626,45 @@ function pickVideoOutputFromHistory(
   return candidates.find((c) => videoExt.test(c.filename)) || null;
 }
 
+const TRANSIENT_COMFY_ERROR_RE =
+  /timeout|aborted|fetch failed|econnrefused|econnreset|epipe|etimedout|socket|und_err|network|other side closed/i;
+
+const TRANSIENT_NODE_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);
+
+export function isTransientComfyNetworkError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') {
+    return typeof err === 'string' && TRANSIENT_COMFY_ERROR_RE.test(err);
+  }
+  const rec = err as {
+    name?: unknown;
+    message?: unknown;
+    code?: unknown;
+    cause?: unknown;
+  };
+  if (rec.name === 'TimeoutError' || rec.name === 'AbortError') {
+    return true;
+  }
+  if (typeof rec.code === 'string' && TRANSIENT_NODE_CODES.has(rec.code)) {
+    return true;
+  }
+  if (typeof rec.message === 'string' && TRANSIENT_COMFY_ERROR_RE.test(rec.message)) {
+    return true;
+  }
+  if (rec.cause && rec.cause !== err) {
+    return isTransientComfyNetworkError(rec.cause);
+  }
+  return false;
+}
+
 export async function pollComfyPrompt(
   baseUrl: string,
   authToken: string | null | undefined,
@@ -636,7 +675,7 @@ export async function pollComfyPrompt(
 
   const histRes = await fetch(
     `${cleanBase}/history/${encodeURIComponent(promptId)}`,
-    { headers, signal: AbortSignal.timeout(10_000), cache: 'no-store' }
+    { headers, signal: AbortSignal.timeout(20_000), cache: 'no-store' }
   );
 
   if (histRes.ok) {
@@ -682,7 +721,7 @@ export async function pollComfyPrompt(
   // Not yet in history — inspect queue
   const queueRes = await fetch(`${cleanBase}/queue`, {
     headers,
-    signal: AbortSignal.timeout(8_000),
+    signal: AbortSignal.timeout(12_000),
     cache: 'no-store',
   }).catch(() => null);
 
@@ -711,7 +750,12 @@ export async function pollComfyPrompt(
 export async function downloadComfyOutput(
   baseUrl: string,
   authToken: string | null | undefined,
-  file: ComfyOutputFile
+  file: ComfyOutputFile,
+  options?: {
+    maxAttempts?: number;
+    retryDelayMs?: number;
+    timeoutMs?: number;
+  }
 ): Promise<{ buffer: Buffer; ext: string }> {
   const cleanBase = trimBaseUrl(baseUrl);
   const url = new URL(`${cleanBase}/view`);
@@ -719,20 +763,51 @@ export async function downloadComfyOutput(
   if (file.subfolder) url.searchParams.set('subfolder', file.subfolder);
   url.searchParams.set('type', file.type || 'output');
 
-  const res = await fetch(url.toString(), {
-    headers: buildAuthHeaders(authToken),
-    signal: AbortSignal.timeout(120_000),
-  });
-  if (!res.ok) {
-    throw new Error(`从 ComfyUI 下载生成视频失败（HTTP ${res.status}）。`);
-  }
-  const arr = new Uint8Array(await res.arrayBuffer());
-  if (arr.byteLength === 0) {
-    throw new Error('从 ComfyUI 下载的视频文件为空。');
-  }
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
+  const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 2_000);
+  const timeoutMs = Math.max(1_000, options?.timeoutMs ?? 180_000);
   const extRaw = path.extname(file.filename).replace(/^\./, '').toLowerCase();
   const ext = ['mp4', 'webm', 'mov', 'mkv'].includes(extRaw) ? extRaw : 'mp4';
-  return { buffer: Buffer.from(arr), ext };
+
+  let lastErr: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      const res = await fetch(url.toString(), {
+        headers: buildAuthHeaders(authToken),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (!res.ok) {
+        const err = new Error(`从 ComfyUI 下载生成视频失败（HTTP ${res.status}）。`);
+        if (res.status >= 500 && attempt < maxAttempts) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+          continue;
+        }
+        throw err;
+      }
+      const arr = new Uint8Array(await res.arrayBuffer());
+      if (arr.byteLength === 0) {
+        const err = new Error('从 ComfyUI 下载的视频文件为空。');
+        if (attempt < maxAttempts) {
+          lastErr = err;
+          await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+          continue;
+        }
+        throw err;
+      }
+      return { buffer: Buffer.from(arr), ext };
+    } catch (err) {
+      lastErr = err;
+      if (attempt < maxAttempts && isTransientComfyNetworkError(err)) {
+        await new Promise((r) => setTimeout(r, retryDelayMs * attempt));
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error('从 ComfyUI 下载生成视频失败。');
 }
 
 export async function cancelComfyPrompt(
