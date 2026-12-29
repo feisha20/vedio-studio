@@ -712,7 +712,9 @@ export function StudioInspector({
             : selectedNodeData.nodeType === 'image'
               ? '生成图片'
               : selectedNodeData.nodeType === 'video'
-                ? '生成视频'
+                ? selectedNodeData.model === 'comfyui-video'
+                  ? '生成视频（ComfyUI）'
+                  : '生成视频'
                 : '执行节点';
 
   const currentAccept =
@@ -2222,6 +2224,12 @@ export function StudioInspector({
                                 ))}
                               </SelectContent>
                             </Select>
+                          </div>
+                        ) : null}
+
+                        {selectedNodeData.model === 'comfyui-video' ? (
+                          <div className="col-span-2 rounded-md border border-cyan-200/80 bg-cyan-50/70 px-2.5 py-1.5 text-[10px] leading-4 text-cyan-900">
+                            通过本地 SSH 隧道 ComfyUI 生成（0 Flow 积分，请在顶部「设置 → 视频生成引擎」配置 API 工作流）。
                           </div>
                         ) : null}
 

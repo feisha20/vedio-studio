@@ -44,7 +44,9 @@ export async function POST(request: Request) {
       : 5;
     const aspectRatio: '16:9' | '9:16' =
       body.aspectRatio === '9:16' ? '9:16' : '16:9';
-    const videoModel = String(body.videoModel || 'gflow-omni-1.2-flash').trim();
+    const defaultVideoModel =
+      settings.videoEngine === 'comfyui' ? 'comfyui-video' : 'gflow-omni-1.2-flash';
+    const videoModel = String(body.videoModel || defaultVideoModel).trim();
     const voice = String(body.voice || 'zh-CN-YunjianNeural').trim();
     const existingCharacters = Array.isArray(body.existingCharacters)
       ? body.existingCharacters.filter(

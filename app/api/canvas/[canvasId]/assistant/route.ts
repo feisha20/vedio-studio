@@ -106,6 +106,7 @@ export async function POST(request: Request) {
           message,
           history: Array.isArray(body.history) ? body.history : [],
           canvasContext,
+          defaultVideoEngine: settings.videoEngine,
         });
 
         send('status', {
@@ -144,6 +145,10 @@ export async function POST(request: Request) {
 
         const parsed = parseCanvasAgentResponse(result.text, {
           existingCharacters,
+          defaultVideoModel:
+            settings.videoEngine === 'comfyui'
+              ? 'comfyui-video'
+              : 'gflow-omni-1.2-flash',
         });
 
         send('result', {

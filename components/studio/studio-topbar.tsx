@@ -92,6 +92,8 @@ interface StudioTopbarProps {
   onToggleQueuePanel?: () => void;
   aiPanelOpen?: boolean;
   onToggleAiPanel?: () => void;
+  videoEngine?: 'gflow' | 'comfyui';
+  onSwitchCanvasVideoEngine?: (engine: 'gflow' | 'comfyui') => void;
   onSettingsSaved?: () => void;
 }
 
@@ -148,6 +150,8 @@ export function StudioTopbar({
   onToggleQueuePanel,
   aiPanelOpen = false,
   onToggleAiPanel,
+  videoEngine = 'gflow',
+  onSwitchCanvasVideoEngine,
   onSettingsSaved,
 }: StudioTopbarProps) {
   const [titleDraft, setTitleDraft] = useState(canvasTitle);
@@ -697,6 +701,31 @@ export function StudioTopbar({
               <RefreshCw className="size-2.5 text-slate-400" aria-hidden="true" />
             )}
           </button>
+
+          {videoEngine === 'comfyui' ? (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-slate-200" aria-hidden="true" />
+              <button
+                type="button"
+                title="当前为混跑模式（Flow 生图 + ComfyUI 隧道视频）。点击打开设置"
+                onClick={() => setIsSettingsOpen(true)}
+                className="inline-flex h-6 items-center gap-1 rounded-[5px] bg-cyan-50 px-1.5 text-[11px] font-medium text-cyan-800 transition hover:bg-cyan-100"
+              >
+                <span className="size-1.5 rounded-full bg-cyan-500" aria-hidden="true" />
+                ComfyUI 视频
+              </button>
+              {onSwitchCanvasVideoEngine ? (
+                <button
+                  type="button"
+                  title="把当前画布内所有 AI 视频节点一键切换为 ComfyUI 视频"
+                  onClick={() => onSwitchCanvasVideoEngine('comfyui')}
+                  className="inline-flex h-6 items-center rounded-[5px] px-1.5 text-[10px] font-medium text-slate-500 transition hover:bg-white hover:text-cyan-700"
+                >
+                  套用画布
+                </button>
+              ) : null}
+            </>
+          ) : null}
 
           <span className="mx-0.5 h-3.5 w-px bg-slate-200" aria-hidden="true" />
 

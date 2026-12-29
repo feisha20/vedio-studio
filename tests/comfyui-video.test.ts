@@ -1,0 +1,321 @@
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import {
+  cancelComfyPrompt,
+  downloadComfyOutput,
+  injectComfyWorkflowInputs,
+  pollComfyPrompt,
+  submitComfyPrompt,
+  testComfyConnection,
+  uploadImageToComfy,
+} from '../lib/comfyui/client';
+import {
+  summarizeComfyWorkflow,
+  validateComfyApiWorkflow,
+} from '../lib/comfyui/workflow-store';
+import {
+  DEFAULT_PROVIDER_SETTINGS,
+  normalizeProviderSettings,
+} from '../lib/provider-settings';
+import { serializeProviderSettingsCookie } from '../lib/provider-settings-cookie';
+import {
+  computePipelineExecutionPlan,
+  selectNextPipelineDispatch,
+} from '../shared/lib/canvas/pipeline';
+import type { SerializedCanvasGraph } from '../shared/lib/canvas/types';
+
+const SAMPLE_MINIMAX_H3_API_WF = {
+  '12': {
+    class_type: 'CLIPTextEncode',
+    inputs: { text: 'old positive prompt' },
+    _meta: { title: 'Positive Prompt' },
+  },
+  '13': {
+    class_type: 'CLIPTextEncode',
+    inputs: { text: 'old negative prompt' },
+    _meta: { title: 'Negative Prompt' },
+  },
+  '92': {
+    class_type: 'SaveVideo',
+    inputs: { filename_prefix: 'minimax_h3', video: ['120', 0] },
+  },
+  '114': {
+    class_type: 'LoadImage',
+    inputs: { image: 'placeholder.png', upload: 'image' },
+    _meta: { title: 'First Frame' },
+  },
+  '115': {
+    class_type: 'ResolutionSelector',
+    inputs: { aspect_ratio: '16:9 (Widescreen)', megapixels: 0.4 },
+  },
+  '120': {
+    class_type: 'MiniMaxH3Sampler',
+    inputs: {
+      positive: ['12', 0],
+      negative: ['13', 0],
+      image: ['114', 0],
+      resolution: ['115', 0],
+      seed: 42,
+      seconds: 5,
+    },
+  },
+};
+
+test('validateComfyApiWorkflow accepts API format and rejects UI nodes/links JSON', () => {
+  const wf = validateComfyApiWorkflow(SAMPLE_MINIMAX_H3_API_WF);
+  assert.equal(Object.keys(wf).length, 6);
+
+  assert.throws(
+    () =>
+      validateComfyApiWorkflow({
+        nodes: [{ id: 1, type: 'LoadImage' }],
+        links: [],
+        last_node_id: 1,
+      }),
+    /Save \(API Format\)/
+  );
+  assert.throws(() => validateComfyApiWorkflow('not-json'), /JSON/);
+  assert.throws(() => validateComfyApiWorkflow({ foo: 'bar' }), /class_type/);
+});
+
+test('summarizeComfyWorkflow and injectComfyWorkflowInputs handle MiniMax H3 auto-mapping, overrides, and placeholders', () => {
+  const summary = summarizeComfyWorkflow(SAMPLE_MINIMAX_H3_API_WF);
+  assert.equal(summary.nodeCount, 6);
+  assert.deepEqual(summary.promptNodeIds, ['12']);
+  assert.deepEqual(summary.negativePromptNodeIds, ['13']);
+  assert.deepEqual(summary.loadImageNodeIds, ['114']);
+  assert.deepEqual(summary.resolutionNodeIds, ['115']);
+  assert.deepEqual(summary.saveVideoNodeIds, ['92']);
+
+  const injected = injectComfyWorkflowInputs(SAMPLE_MINIMAX_H3_API_WF, {
+    prompt: '熊猫在雪地练太极，慢动作推镜',
+    negativePrompt: 'blurry, watermark',
+    firstFrameName: 'vs-abc123.png',
+    aspectRatio: '9:16',
+    durationSec: 8,
+    seed: 123456,
+  });
+
+  assert.equal(injected['12'].inputs.text, '熊猫在雪地练太极，慢动作推镜');
+  assert.equal(injected['13'].inputs.text, 'blurry, watermark');
+  assert.equal(injected['114'].inputs.image, 'vs-abc123.png');
+  assert.equal(injected['115'].inputs.aspect_ratio, '9:16 (Vertical)');
+  assert.equal(injected['120'].inputs.seed, 123456);
+  assert.equal(injected['120'].inputs.seconds, 8);
+  // Original workflow must not be mutated
+  assert.equal(SAMPLE_MINIMAX_H3_API_WF['12'].inputs.text, 'old positive prompt');
+
+  const placeholderWf = {
+    '1': {
+      class_type: 'CustomNode',
+      inputs: { prompt: '{{PROMPT}}', image: '{{FIRST_FRAME}}', seed: '{{SEED}}' },
+    },
+  };
+  const replaced = injectComfyWorkflowInputs(placeholderWf, {
+    prompt: 'Hello H3',
+    firstFrameName: 'frame01.png',
+    seed: 99,
+  });
+  assert.equal(replaced['1'].inputs.prompt, 'Hello H3');
+  assert.equal(replaced['1'].inputs.image, 'frame01.png');
+  assert.equal(replaced['1'].inputs.seed, '99');
+});
+
+test('ComfyUI HTTP client completes full test -> upload -> submit -> poll -> download -> cancel lifecycle', async () => {
+  let canceledDeleted: string[] = [];
+  let interrupted = false;
+  let pollCount = 0;
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1');
+    const auth = req.headers.authorization;
+    if (auth !== 'Bearer secret-tok') {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'unauthorized' }));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/system_stats') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          system: { comfyui_version: '0.3.20' },
+          devices: [
+            { name: 'NVIDIA L4', vram_total: 24 * 1024 ** 3, vram_free: 18 * 1024 ** 3 },
+          ],
+        })
+      );
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/queue') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          queue_running: [[0, 'pid-123']],
+          queue_pending: [[1, 'pid-456']],
+        })
+      );
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/upload/image') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ name: 'uploaded-first.png', subfolder: 'vs' }));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/prompt') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ prompt_id: 'pid-123', node_errors: {} }));
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/history/pid-123') {
+      pollCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      if (pollCount === 1) {
+        res.end(JSON.stringify({}));
+      } else {
+        res.end(
+          JSON.stringify({
+            'pid-123': {
+              status: { status_str: 'success', completed: true },
+              outputs: {
+                '92': {
+                  videos: [{ filename: 'out_0001.mp4', subfolder: '', type: 'output' }],
+                },
+              },
+            },
+          })
+        );
+      }
+      return;
+    }
+    if (req.method === 'GET' && url.pathname === '/view') {
+      res.writeHead(200, { 'Content-Type': 'video/mp4' });
+      res.end(Buffer.from('FAKE_MP4_BYTES'));
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/queue') {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        canceledDeleted = body.delete || [];
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({}));
+      });
+      return;
+    }
+    if (req.method === 'POST' && url.pathname === '/interrupt') {
+      interrupted = true;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({}));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), 'vs-comfy-test-'));
+
+  try {
+    const conn = await testComfyConnection(baseUrl, 'secret-tok');
+    assert.equal(conn.ok, true);
+    assert.equal(conn.comfyuiVersion, '0.3.20');
+    assert.equal(conn.devices[0]?.name, 'NVIDIA L4');
+    assert.equal(conn.devices[0]?.vramFreeGb, 18);
+    assert.equal(conn.queueRunning, 1);
+    assert.equal(conn.queuePending, 1);
+
+    const imgPath = path.join(tmpDir, 'first.png');
+    await writeFile(imgPath, Buffer.from([137, 80, 78, 71]));
+    const uploadedName = await uploadImageToComfy(baseUrl, 'secret-tok', imgPath);
+    assert.equal(uploadedName, 'vs/uploaded-first.png');
+
+    const { promptId } = await submitComfyPrompt(baseUrl, 'secret-tok', SAMPLE_MINIMAX_H3_API_WF);
+    assert.equal(promptId, 'pid-123');
+
+    const poll1 = await pollComfyPrompt(baseUrl, 'secret-tok', promptId);
+    assert.equal(poll1.status, 'running');
+
+    const poll2 = await pollComfyPrompt(baseUrl, 'secret-tok', promptId);
+    assert.equal(poll2.status, 'completed');
+    if (poll2.status === 'completed') {
+      const dl = await downloadComfyOutput(baseUrl, 'secret-tok', poll2.outputFile);
+      assert.equal(dl.ext, 'mp4');
+      assert.equal(dl.buffer.toString('utf8'), 'FAKE_MP4_BYTES');
+    }
+
+    await cancelComfyPrompt(baseUrl, 'secret-tok', promptId);
+    assert.deepEqual(canceledDeleted, ['pid-123']);
+    assert.equal(interrupted, true);
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('3-lane DAG scheduler runs local, flow, and comfyui concurrently with 0 Flow credits for comfyui-video', () => {
+  const graph: SerializedCanvasGraph = {
+    version: 1,
+    nodes: [
+      { id: 'aud-1', type: 'audio', position: { x: 0, y: 0 }, data: { title: '旁白', status: 'idle' } },
+      { id: 'img-1', type: 'image', position: { x: 0, y: 100 }, data: { title: '图1', aspectRatio: '16:9', inputMode: 'generate', status: 'idle' } },
+      { id: 'vid-comfy-1', type: 'video', position: { x: 200, y: 0 }, data: { title: 'H3-1', model: 'comfyui-video', inputMode: 'generate', status: 'idle', maxCredits: 30 } },
+      { id: 'vid-comfy-2', type: 'video', position: { x: 200, y: 150 }, data: { title: 'H3-2', model: 'comfyui-video', inputMode: 'generate', status: 'idle', maxCredits: 30 } },
+    ],
+    edges: [],
+    viewport: { x: 0, y: 0, zoom: 1 },
+  };
+
+  const plan = computePipelineExecutionPlan(graph, { mode: 'pending' });
+  const byId = new Map(plan.items.map((it) => [it.nodeId, it]));
+  assert.equal(byId.get('vid-comfy-1')?.executionLane, 'comfyui');
+  assert.equal(byId.get('vid-comfy-1')?.estimatedMaxCredits, 0);
+  assert.equal(plan.estimatedMaxCredits, 0);
+
+  const decisions = selectNextPipelineDispatch(
+    plan.items.map((it) => ({
+      nodeId: it.nodeId,
+      nodeType: it.nodeType,
+      status: 'pending' as const,
+      dependsOn: it.dependsOn,
+      executionLane: it.executionLane,
+      isFlowImage: it.isFlowImage,
+      aspectRatio: it.aspectRatio,
+    })),
+    {
+      flowLaneBusy: false,
+      comfyLaneBusy: false,
+      localRunningCount: 0,
+      maxLocalConcurrency: 2,
+      enableFlowImageBatch: true,
+    }
+  );
+
+  assert.deepEqual(decisions, [
+    { kind: 'local', nodeIds: ['aud-1'] },
+    { kind: 'comfyui_single', nodeId: 'vid-comfy-1' },
+    { kind: 'flow_single', nodeId: 'img-1' },
+  ]);
+});
+
+test('ProviderSettings defaults keep cookie compact and validate ComfyUI settings', () => {
+  const s = normalizeProviderSettings({
+    videoEngine: 'comfyui',
+    comfyuiBaseUrl: 'http://127.0.0.1:8188///',
+    comfyuiNegativePrompt: 'blurry'.repeat(80),
+  });
+  assert.equal(s.videoEngine, 'comfyui');
+  assert.equal(s.comfyuiBaseUrl, 'http://127.0.0.1:8188');
+  assert.equal(s.comfyuiNegativePrompt.length, 300);
+
+  const cookieLen = serializeProviderSettingsCookie(DEFAULT_PROVIDER_SETTINGS).length;
+  assert.ok(cookieLen < 2000, `cookie too large: ${cookieLen}`);
+});

@@ -35,6 +35,7 @@ const PUBLIC_MODEL_LABELS: Record<string, string> = {
   'gflow-veo-3.1-lite': 'Google Flow · Veo 3.1 Lite',
   'gflow-veo-3.1-lite-lp': 'Google Flow · Veo 3.1 Lite LP',
   'gflow-video-assemble': 'Google Flow · 本地无积分拼接（FFmpeg）',
+  'comfyui-video': 'ComfyUI · 本地隧道视频（MiniMax H3）',
   'gflow-edge-tts': 'Google Flow · Edge TTS 配音（免费）',
   'gflow-gemini-tts': 'Google Flow · Gemini TTS 配音',
   'suno-sound-v5': 'Suno Sound V5',
@@ -160,6 +161,14 @@ const PUBLIC_MODEL_REGISTRY: Record<string, PublicModelDefinition> = {
     mediaType: AIMediaType.VIDEO,
     scenes: {
       'video-to-video': { provider: 'gflow', model: 'assemble' },
+    },
+  },
+  'comfyui-video': {
+    mediaType: AIMediaType.VIDEO,
+    scenes: {
+      'text-to-video': { provider: 'comfyui', model: 'comfyui-video' },
+      'image-to-video': { provider: 'comfyui', model: 'comfyui-video' },
+      'video-to-video': { provider: 'comfyui', model: 'comfyui-video' },
     },
   },
   'gflow-edge-tts': {

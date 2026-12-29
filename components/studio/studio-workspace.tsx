@@ -238,6 +238,7 @@ function StudioWorkspaceInner({
     'gemini-4-hydrogen-medium'
   );
   const [agyLoading, setAgyLoading] = useState(false);
+  const [videoEngine, setVideoEngine] = useState<'gflow' | 'comfyui'>('gflow');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showMinimap, setShowMinimap] = useState(false);
   const [zoomPercent, setZoomPercent] = useState(
@@ -330,9 +331,24 @@ function StudioWorkspaceInner({
     }
   }, []);
 
+  const fetchVideoEngine = useCallback(async () => {
+    try {
+      const res = await fetch('/api/provider-settings', { cache: 'no-store' });
+      const json = await res.json();
+      if (json?.ok && json.settings?.videoEngine === 'comfyui') {
+        setVideoEngine('comfyui');
+      } else {
+        setVideoEngine('gflow');
+      }
+    } catch {
+      // keep current state
+    }
+  }, []);
+
   useEffect(() => {
     void fetchAgyModels(false);
-  }, [fetchAgyModels]);
+    void fetchVideoEngine();
+  }, [fetchAgyModels, fetchVideoEngine]);
 
   const pushHistory = useCallback(() => {
     const snap: HistorySnapshot = {
@@ -1007,11 +1023,11 @@ function StudioWorkspaceInner({
       const inFlight = new Map<
         string,
         {
-          lane: 'local' | 'flow';
+          lane: 'local' | 'flow' | 'comfyui';
           nodeIds: string[];
           promise: Promise<{
             key: string;
-            lane: 'local' | 'flow';
+            lane: 'local' | 'flow' | 'comfyui';
             kind: 'single' | 'batch';
             nodeIds: string[];
             ok: boolean;
@@ -1045,12 +1061,14 @@ function StudioWorkspaceInner({
           }
         } else if (!stoppedOnError && !queuePauseRef.current) {
           const flowLaneBusy = [...inFlight.values()].some((t) => t.lane === 'flow');
+          const comfyLaneBusy = [...inFlight.values()].some((t) => t.lane === 'comfyui');
           const localRunningCount = [...inFlight.values()].filter(
             (t) => t.lane === 'local'
           ).length;
 
           const decisions = selectNextPipelineDispatch(items, {
             flowLaneBusy,
+            comfyLaneBusy,
             localRunningCount,
             maxLocalConcurrency: 2,
             enableFlowImageBatch: !batchDisabledForRun,
@@ -1129,6 +1147,35 @@ function StudioWorkspaceInner({
                   fallbackToSingle: res.fallbackToSingle,
                   succeededNodeIds: res.succeededNodeIds,
                   failedNodeIds: res.failedNodeIds,
+                  error: res.error,
+                })),
+              });
+            } else if (d.kind === 'comfyui_single') {
+              const idx = items.findIndex((it) => it.nodeId === d.nodeId);
+              if (idx >= 0) setQueueIndex(idx);
+              updateItems(
+                items.map((it) =>
+                  it.nodeId === d.nodeId
+                    ? {
+                        ...it,
+                        status: 'running',
+                        errorMessage: undefined,
+                        statusHint: 'ComfyUI 渲染中',
+                      }
+                    : it
+                )
+              );
+              const key = `comfyui:${d.nodeId}`;
+              inFlight.set(key, {
+                lane: 'comfyui',
+                nodeIds: [d.nodeId],
+                promise: executeSingleNodeAndWait(d.nodeId).then((res) => ({
+                  key,
+                  lane: 'comfyui' as const,
+                  kind: 'single' as const,
+                  nodeIds: [d.nodeId],
+                  ok: res.ok,
+                  canceled: res.canceled,
                   error: res.error,
                 })),
               });
@@ -1887,6 +1934,20 @@ function StudioWorkspaceInner({
       const newId = `${type}-${Date.now().toString(36)}-${Math.random()
         .toString(36)
         .slice(2, 5)}`;
+      const baseData = createDefaultCanvasNodeData(type, 'zh');
+      const nodeData =
+        type === 'video' && videoEngine === 'comfyui'
+          ? normalizeCanvasNodeData(type, {
+              ...baseData,
+              model: 'comfyui-video',
+              ...normalizeCanvasVideoSettingsForModel({
+                model: 'comfyui-video',
+                resolution: '720p',
+                aspectRatio: '16:9',
+                duration: '5',
+              }),
+            })
+          : baseData;
       const newNode: SerializedCanvasNode = {
         id: newId,
         type,
@@ -1894,14 +1955,63 @@ function StudioWorkspaceInner({
           x: Math.round(center.x - 136 + offset),
           y: Math.round(center.y - 90 + offset),
         },
-        data: createDefaultCanvasNodeData(type, 'zh'),
+        data: nodeData,
       };
       setRawNodes((prev) => [...prev, newNode]);
       setSelectedNodeId(newId);
       setInspectorOpen(true);
       scheduleSave();
     },
-    [pushHistory, scheduleSave, screenToFlowPosition]
+    [pushHistory, scheduleSave, screenToFlowPosition, videoEngine]
+  );
+
+  const handleSwitchCanvasVideoEngine = useCallback(
+    (target: 'gflow' | 'comfyui') => {
+      const targetModel =
+        target === 'comfyui' ? 'comfyui-video' : 'gflow-omni-1.2-flash';
+      let changed = 0;
+      pushHistory();
+      setRawNodes((prev) =>
+        prev.map((node) => {
+          if (node.type !== 'video') return node;
+          const d = normalizeCanvasNodeData(node.type, node.data);
+          if (
+            d.nodeType !== 'video' ||
+            d.inputMode === 'upload' ||
+            d.model === 'gflow-video-assemble' ||
+            d.referenceMode === 'video_assemble'
+          ) {
+            return node;
+          }
+          if (d.model === targetModel) return node;
+          changed += 1;
+          const nextOpts = normalizeCanvasVideoSettingsForModel({
+            model: targetModel,
+            resolution: d.resolution,
+            aspectRatio: d.aspectRatio,
+            duration: d.duration,
+          });
+          return {
+            ...node,
+            data: normalizeCanvasNodeData(node.type, {
+              ...(node.data || {}),
+              model: targetModel,
+              ...nextOpts,
+              ...(target === 'comfyui' ? { maxCredits: 0 } : {}),
+            }),
+          };
+        })
+      );
+      if (changed > 0) {
+        scheduleSave();
+        toast.success(
+          `已将画布上 ${changed} 个 AI 视频节点切换为 ${target === 'comfyui' ? 'ComfyUI 视频（0 积分）' : 'Google Flow Omni 1.2 Flash'}`
+        );
+      } else {
+        toast.info('当前画布没有需要切换的视频节点');
+      }
+    },
+    [pushHistory, scheduleSave]
   );
 
   const handleAddCharacterToCanvas = useCallback(
@@ -2430,7 +2540,12 @@ function StudioWorkspaceInner({
         onToggleQueuePanel={() => setQueueOpen((v) => !v)}
         aiPanelOpen={aiPanelOpen}
         onToggleAiPanel={() => setAiPanelOpen((v) => !v)}
-        onSettingsSaved={() => void fetchAgyModels(true)}
+        videoEngine={videoEngine}
+        onSwitchCanvasVideoEngine={handleSwitchCanvasVideoEngine}
+        onSettingsSaved={() => {
+          void fetchAgyModels(true);
+          void fetchVideoEngine();
+        }}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">

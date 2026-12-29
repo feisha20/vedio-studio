@@ -43,7 +43,7 @@ export interface StudioQueueItem {
   errorMessage?: string;
   estimatedMaxCredits: number;
   dependsOn?: string[];
-  executionLane?: 'local' | 'flow';
+  executionLane?: 'local' | 'flow' | 'comfyui';
   isFlowImage?: boolean;
   aspectRatio?: string;
   statusHint?: string;

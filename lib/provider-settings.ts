@@ -16,6 +16,14 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   gflowMaxCredits: 35,
   gflowBrowserVisibility: 'auto',
 
+  videoEngine: 'gflow',
+  comfyuiBaseUrl: 'http://127.0.0.1:8188',
+  comfyuiAuthToken: '',
+  comfyuiPromptNodeId: '',
+  comfyuiImageNodeId: '',
+  comfyuiEndImageNodeId: '',
+  comfyuiNegativePrompt: '',
+
   aiTextProvider: 'auto',
   agyCliPath: '',
   agyDefaultModel: 'gemini-4-hydrogen-medium',
@@ -50,6 +58,14 @@ const baseSchema = z.object({
   gflowDefaultProjectId: z.string(),
   gflowMaxCredits: z.number().int().min(0).max(500),
   gflowBrowserVisibility: z.enum(['auto', 'headless', 'headed']),
+
+  videoEngine: z.enum(['gflow', 'comfyui']),
+  comfyuiBaseUrl: z.string(),
+  comfyuiAuthToken: z.string(),
+  comfyuiPromptNodeId: z.string(),
+  comfyuiImageNodeId: z.string(),
+  comfyuiEndImageNodeId: z.string(),
+  comfyuiNegativePrompt: z.string(),
 
   aiTextProvider: z.enum(['auto', 'agy', 'openrouter', 'cyberbara']),
   agyCliPath: z.string(),
@@ -92,6 +108,17 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
       code: z.ZodIssueCode.custom,
       path: ['gflowMcpUrl'],
       message: 'gflow MCP 服务地址格式不正确，请填写完整网址。',
+    });
+  }
+
+  if (
+    value.comfyuiBaseUrl.trim() &&
+    !z.url().safeParse(value.comfyuiBaseUrl.trim()).success
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['comfyuiBaseUrl'],
+      message: 'ComfyUI 服务地址格式不正确，请填写完整网址（如 http://127.0.0.1:8188）。',
     });
   }
 
@@ -230,6 +257,9 @@ export function normalizeProviderSettings(
       ? input.gflowTransport
       : 'auto';
 
+  const videoEngine =
+    input.videoEngine === 'comfyui' ? 'comfyui' : 'gflow';
+
   const gflowBrowserVisibility =
     input.gflowBrowserVisibility === 'headless' ||
     input.gflowBrowserVisibility === 'headed'
@@ -282,6 +312,23 @@ export function normalizeProviderSettings(
         : '',
     gflowMaxCredits,
     gflowBrowserVisibility,
+    videoEngine,
+    comfyuiBaseUrl:
+      typeof input.comfyuiBaseUrl === 'string' && input.comfyuiBaseUrl.trim()
+        ? input.comfyuiBaseUrl.trim().replace(/\/+$/, '')
+        : DEFAULT_PROVIDER_SETTINGS.comfyuiBaseUrl,
+    comfyuiAuthToken:
+      typeof input.comfyuiAuthToken === 'string' ? input.comfyuiAuthToken.trim() : '',
+    comfyuiPromptNodeId:
+      typeof input.comfyuiPromptNodeId === 'string' ? input.comfyuiPromptNodeId.trim() : '',
+    comfyuiImageNodeId:
+      typeof input.comfyuiImageNodeId === 'string' ? input.comfyuiImageNodeId.trim() : '',
+    comfyuiEndImageNodeId:
+      typeof input.comfyuiEndImageNodeId === 'string' ? input.comfyuiEndImageNodeId.trim() : '',
+    comfyuiNegativePrompt:
+      typeof input.comfyuiNegativePrompt === 'string'
+        ? input.comfyuiNegativePrompt.trim().slice(0, 300)
+        : '',
     aiTextProvider,
     agyCliPath:
       typeof input.agyCliPath === 'string' ? input.agyCliPath.trim() : '',

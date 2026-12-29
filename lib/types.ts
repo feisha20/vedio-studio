@@ -11,6 +11,7 @@ export type StorageProviderKind =
   | 'cyberbara';
 export type GflowTransportMode = 'auto' | 'flow-mcp' | 'mcp' | 'cli';
 export type GflowBrowserVisibility = 'auto' | 'headless' | 'headed';
+export type VideoEngineMode = 'gflow' | 'comfyui';
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   title: string;
@@ -42,6 +43,15 @@ export interface ProviderSettings {
   gflowDefaultProjectId: string;
   gflowMaxCredits: number;
   gflowBrowserVisibility: GflowBrowserVisibility;
+
+  // Hybrid Video Engine: Google Flow or local/SSH-tunneled ComfyUI (e.g. MiniMax H3)
+  videoEngine: VideoEngineMode;
+  comfyuiBaseUrl: string;
+  comfyuiAuthToken: string;
+  comfyuiPromptNodeId: string;
+  comfyuiImageNodeId: string;
+  comfyuiEndImageNodeId: string;
+  comfyuiNegativePrompt: string;
 
   // Antigravity CLI (official `agy`) settings for AI text/reasoning tasks
   aiTextProvider: AiTextProviderMode;

@@ -54,6 +54,16 @@ const GFLOW_VEO_LITE_MODELS = [
   'gflow-veo-3.1-lite-lp',
 ] as const;
 const GFLOW_VIDEO_ASSEMBLE_MODEL = 'gflow-video-assemble';
+const COMFYUI_VIDEO_MODEL = 'comfyui-video';
+const COMFYUI_VIDEO_ASPECT_RATIO_OPTIONS = [
+  '16:9',
+  '9:16',
+  '1:1',
+  '4:3',
+  '3:4',
+] as const;
+const COMFYUI_VIDEO_DURATION_OPTIONS = ['4', '5', '6', '8', '10'] as const;
+const COMFYUI_VIDEO_RESOLUTION_OPTIONS = ['480p', '720p', '1080p'] as const;
 const GFLOW_VIDEO_ASPECT_RATIO_OPTIONS = ['16:9', '9:16'] as const;
 const GFLOW_OMNI_RESOLUTION_OPTIONS = ['720p', '360p', '1080p'] as const;
 const GFLOW_VEO_RESOLUTION_OPTIONS = ['720p', '1080p'] as const;
@@ -143,6 +153,7 @@ const HAILUO_23_MODELS = ['hailuo-2.3-standard', 'hailuo-2.3-pro'] as const;
 const HAILUO_23_DURATION_OPTIONS = ['6', '10'] as const;
 const HAILUO_23_RESOLUTION_OPTIONS = ['768P', '1080P'] as const;
 const VIDEO_MODELS_WITH_SCENELESS_ASPECT_RATIO = new Set<string>([
+  COMFYUI_VIDEO_MODEL,
   GFLOW_OMNI_FLASH_MODEL,
   GFLOW_OMNI_MODEL,
   ...GFLOW_VEO_LITE_MODELS,
@@ -155,6 +166,7 @@ const VIDEO_MODELS_WITH_SCENELESS_ASPECT_RATIO = new Set<string>([
   HAPPYHORSE_REFERENCE_MODEL,
 ]);
 const VIDEO_MODELS_WITH_SCENELESS_DURATION = new Set<string>([
+  COMFYUI_VIDEO_MODEL,
   GFLOW_OMNI_FLASH_MODEL,
   GFLOW_OMNI_MODEL,
   ...GFLOW_VEO_LITE_MODELS,
@@ -172,6 +184,7 @@ const VIDEO_MODELS_WITH_SCENELESS_DURATION = new Set<string>([
   ...HAILUO_23_MODELS,
 ]);
 const VIDEO_MODELS_WITH_SCENELESS_RESOLUTION = new Set<string>([
+  COMFYUI_VIDEO_MODEL,
   GFLOW_OMNI_FLASH_MODEL,
   GFLOW_OMNI_MODEL,
   ...GFLOW_VEO_LITE_MODELS,
@@ -331,6 +344,10 @@ export function getCanvasVideoDurationOptions(
     return EMPTY_OPTIONS;
   }
 
+  if (model === COMFYUI_VIDEO_MODEL) {
+    return [...COMFYUI_VIDEO_DURATION_OPTIONS];
+  }
+
   if (model === GFLOW_OMNI_FLASH_MODEL) {
     return [...GFLOW_OMNI_FLASH_DURATION_OPTIONS];
   }
@@ -407,6 +424,10 @@ export function getCanvasVideoAspectRatioOptions(
     return EMPTY_OPTIONS;
   }
 
+  if (model === COMFYUI_VIDEO_MODEL) {
+    return [...COMFYUI_VIDEO_ASPECT_RATIO_OPTIONS];
+  }
+
   if (
     model === GFLOW_OMNI_FLASH_MODEL ||
     model === GFLOW_OMNI_MODEL ||
@@ -465,6 +486,10 @@ export function getCanvasVideoResolutionOptions(
 ): string[] {
   if (!scene && !VIDEO_MODELS_WITH_SCENELESS_RESOLUTION.has(model)) {
     return EMPTY_OPTIONS;
+  }
+
+  if (model === COMFYUI_VIDEO_MODEL) {
+    return [...COMFYUI_VIDEO_RESOLUTION_OPTIONS];
   }
 
   if (model === GFLOW_OMNI_FLASH_MODEL || model === GFLOW_OMNI_MODEL) {

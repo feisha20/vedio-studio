@@ -11,7 +11,7 @@ export type PipelineRunMode =
   | 'downstream'
   | 'downstream_pending';
 
-export type PipelineExecutionLane = 'local' | 'flow';
+export type PipelineExecutionLane = 'local' | 'flow' | 'comfyui';
 
 export interface PipelinePlanItem {
   nodeId: string;
@@ -39,12 +39,14 @@ export interface PipelineDispatchItem {
 export type PipelineDispatchDecision =
   | { kind: 'local'; nodeIds: string[] }
   | { kind: 'flow_single'; nodeId: string }
-  | { kind: 'flow_image_batch'; nodeIds: string[]; aspectRatio: string };
+  | { kind: 'flow_image_batch'; nodeIds: string[]; aspectRatio: string }
+  | { kind: 'comfyui_single'; nodeId: string };
 
 export function selectNextPipelineDispatch(
   items: PipelineDispatchItem[],
   options?: {
     flowLaneBusy?: boolean;
+    comfyLaneBusy?: boolean;
     localRunningCount?: number;
     maxLocalConcurrency?: number;
     enableFlowImageBatch?: boolean;
@@ -52,6 +54,7 @@ export function selectNextPipelineDispatch(
   }
 ): PipelineDispatchDecision[] {
   const flowLaneBusy = Boolean(options?.flowLaneBusy);
+  const comfyLaneBusy = Boolean(options?.comfyLaneBusy);
   const localRunningCount = options?.localRunningCount ?? 0;
   const maxLocalConcurrency = options?.maxLocalConcurrency ?? 2;
   const enableFlowImageBatch = Boolean(options?.enableFlowImageBatch);
@@ -87,8 +90,15 @@ export function selectNextPipelineDispatch(
     }
   }
 
+  if (!comfyLaneBusy) {
+    const readyComfy = ready.find((item) => item.executionLane === 'comfyui');
+    if (readyComfy) {
+      decisions.push({ kind: 'comfyui_single', nodeId: readyComfy.nodeId });
+    }
+  }
+
   if (!flowLaneBusy) {
-    const readyFlow = ready.filter((item) => item.executionLane !== 'local');
+    const readyFlow = ready.filter((item) => item.executionLane === 'flow' || !item.executionLane);
     if (readyFlow.length > 0) {
       if (enableFlowImageBatch) {
         const groups = new Map<string, string[]>();
@@ -296,7 +306,8 @@ export function computePipelineExecutionPlan(
       const isAssemble =
         data.model === 'gflow-video-assemble' ||
         data.referenceMode === 'video_assemble';
-      if (data.inputMode !== 'upload' && !isAssemble) {
+      const isComfyVideo = data.model === 'comfyui-video';
+      if (data.inputMode !== 'upload' && !isAssemble && !isComfyVideo) {
         nodeCredits =
           typeof data.maxCredits === 'number' &&
           Number.isFinite(data.maxCredits) &&
@@ -322,10 +333,16 @@ export function computePipelineExecutionPlan(
       data.nodeType === 'video' &&
       (data.model === 'gflow-video-assemble' ||
         data.referenceMode === 'video_assemble');
+    const isComfyVideo =
+      data.nodeType === 'video' &&
+      data.model === 'comfyui-video' &&
+      data.inputMode !== 'upload';
     const executionLane: PipelineExecutionLane =
       data.nodeType === 'text' || data.nodeType === 'audio' || isAssembleVideo
         ? 'local'
-        : 'flow';
+        : isComfyVideo
+          ? 'comfyui'
+          : 'flow';
     const isFlowImage =
       !skipped && data.nodeType === 'image' && data.inputMode !== 'upload';
     const aspectRatio =

@@ -123,6 +123,7 @@ const COMPACT_MODEL_NAMES: Record<string, string> = {
   'gflow-veo-3.1-lite': 'Veo 3.1 Lite',
   'gflow-veo-3.1-lite-lp': 'Veo 3.1 Lite LP',
   'gflow-video-assemble': 'FFmpeg 拼接',
+  'comfyui-video': 'ComfyUI 视频',
   'gflow-edge-tts': 'Edge TTS',
   'gflow-gemini-tts': 'Gemini TTS',
   'gemini-3-flash': 'Gemini 3 Flash',

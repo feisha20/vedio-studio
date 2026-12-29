@@ -164,10 +164,15 @@ export async function POST(request: Request) {
           addDirs: [workDir, path.dirname(videoAbsPath)],
         });
 
+        const defaultVideoModel =
+          settings.videoEngine === 'comfyui'
+            ? 'comfyui-video'
+            : 'gflow-omni-1.2-flash';
         const { analysis, plan } = parseViralBreakdownResponse(aiRes.text, {
           aspectRatio: extracted.aspectRatio,
           imageResolution,
           videoResolution,
+          videoModel: defaultVideoModel,
           existingCharacters,
         });
 

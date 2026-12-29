@@ -13,6 +13,15 @@ import {
   submitAgyAsyncTask,
 } from '@/lib/agy/client';
 import {
+  cancelComfyPrompt,
+  downloadComfyOutput,
+  injectComfyWorkflowInputs,
+  pollComfyPrompt,
+  submitComfyPrompt,
+  uploadImageToComfy,
+} from '@/lib/comfyui/client';
+import { readComfyWorkflow } from '@/lib/comfyui/workflow-store';
+import {
   createCyberbaraGeneration,
   queryCyberbaraTask,
   runCyberbaraText,
@@ -38,6 +47,7 @@ import {
   LOCAL_MEDIA_ROOT,
   resolveLocalMediaPathFromUrl,
   resolveSafeLocalMediaPath,
+  saveLocalMediaBuffer,
 } from '@/lib/storage/local';
 import type { ProviderSettings } from '@/lib/types';
 import {
@@ -1276,6 +1286,147 @@ export async function executeLocalCanvasNode({
     };
   }
 
+  // ComfyUI native API (local SSH tunnel / Colab MiniMax H3) execution path
+  if (descriptor.provider === 'comfyui') {
+    const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
+    const baseUrl = settings.comfyuiBaseUrl?.trim();
+    if (!baseUrl) {
+      const msg =
+        '尚未配置 ComfyUI 隧道地址，请先在「设置 → 视频生成引擎」填写地址（如 http://127.0.0.1:8188）。';
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'comfyui_missing_url',
+        errorMessage: msg,
+        finishedAt: nowIso(),
+      });
+      await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: { nodeId, status: 'error', errorMessage: msg, lastRunId: run.id },
+      });
+      throw new Error(msg);
+    }
+
+    try {
+      const hasFirstFrame = mediaDescriptor.inputs.imageInputs.length > 0;
+      const preferredKind = hasFirstFrame ? 'i2v' : 't2v';
+      const workflow = await readComfyWorkflow(preferredKind);
+      if (!workflow) {
+        const hasOther = Boolean(
+          await readComfyWorkflow(hasFirstFrame ? 't2v' : 'i2v')
+        );
+        const msg = hasOther
+          ? hasFirstFrame
+            ? '当前节点连接了首帧图，但尚未上传 ComfyUI 图生视频（I2V）API 工作流 JSON。请在「设置 → 视频生成引擎 → ComfyUI」上传 I2V 工作流。'
+            : '当前节点未连接首帧图，且尚未上传 ComfyUI 文生视频（T2V）API 工作流 JSON。请在设置中上传 T2V 工作流，或先连接上游关键帧图片节点。'
+          : '尚未上传 ComfyUI API 工作流 JSON，请先打开「设置 → 视频生成引擎 → ComfyUI」上传从 ComfyUI 导出的 API 格式工作流。';
+        throw new Error(msg);
+      }
+
+      let firstFrameName: string | null = null;
+      let lastFrameName: string | null = null;
+      if (hasFirstFrame) {
+        const firstRef = resolveUpstreamInputRef(
+          mediaDescriptor.inputs.imageInputs[0]
+        );
+        if (firstRef) {
+          firstFrameName = await uploadImageToComfy(
+            baseUrl,
+            settings.comfyuiAuthToken,
+            firstRef
+          );
+        }
+        if (mediaDescriptor.inputs.imageInputs.length >= 2) {
+          const lastRef = resolveUpstreamInputRef(
+            mediaDescriptor.inputs.imageInputs[1]
+          );
+          if (lastRef) {
+            lastFrameName = await uploadImageToComfy(
+              baseUrl,
+              settings.comfyuiAuthToken,
+              lastRef
+            );
+          }
+        }
+      }
+
+      const cleanPrompt = mediaDescriptor.prompt
+        .replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})|@+/g, (m, email) =>
+          email ? m : ''
+        )
+        .trim();
+      const videoNode = nodeData as CanvasVideoNodeData;
+      const parsedDur = Number(videoNode.duration);
+      const injected = injectComfyWorkflowInputs(workflow, {
+        prompt: cleanPrompt,
+        negativePrompt: settings.comfyuiNegativePrompt,
+        firstFrameName,
+        lastFrameName,
+        aspectRatio: videoNode.aspectRatio || '16:9',
+        durationSec: Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null,
+        resolution: videoNode.resolution || null,
+        promptNodeId: settings.comfyuiPromptNodeId || null,
+        imageNodeId: settings.comfyuiImageNodeId || null,
+        endImageNodeId: settings.comfyuiEndImageNodeId || null,
+      });
+
+      const { promptId } = await submitComfyPrompt(
+        baseUrl,
+        settings.comfyuiAuthToken,
+        injected
+      );
+
+      const updatedRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'running',
+        aiTaskId: `comfyui:${promptId}`,
+        responsePayload: {
+          comfyuiBaseUrl: baseUrl,
+          workflowKind: preferredKind,
+          promptId,
+          statusMessage: '已提交至 ComfyUI，等待 GPU 渲染…',
+        },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'running',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastScene: mediaDescriptor.scene,
+        costCredits: 0,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      if (!updatedCanvas) {
+        throw new Error('canvas patch failed');
+      }
+      return {
+        run: updatedRun || run,
+        nodePatch,
+        revision: updatedCanvas.revision,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'comfyui_start_failed',
+        errorMessage: msg,
+        finishedAt: nowIso(),
+      });
+      await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: { nodeId, status: 'error', errorMessage: msg, lastRunId: run.id },
+      });
+      throw err;
+    }
+  }
+
   if (nodeData.nodeType === 'audio') {
     throw new Error(
       '请选择 Google Flow · Edge TTS 配音 (免费) 或上传本地音频文件。'
@@ -1389,6 +1540,155 @@ export async function queryLocalCanvasNodeRun({
       nodePatch: persistedPatch,
       revision: latestCanvas?.revision ?? null,
     };
+  }
+
+  if (run.provider === 'comfyui' && run.aiTaskId.startsWith('comfyui:')) {
+    const promptId = run.aiTaskId.slice('comfyui:'.length);
+    const baseUrl =
+      typeof run.responsePayload?.comfyuiBaseUrl === 'string' &&
+      run.responsePayload.comfyuiBaseUrl.trim()
+        ? run.responsePayload.comfyuiBaseUrl.trim()
+        : settings.comfyuiBaseUrl;
+
+    try {
+      const polled = await pollComfyPrompt(
+        baseUrl,
+        settings.comfyuiAuthToken,
+        promptId
+      );
+
+      if (polled.status === 'failed') {
+        const finishedAt = nowIso();
+        const nextRun = await updateLocalCanvasRun({
+          canvasId,
+          runId: run.id,
+          status: 'failed',
+          errorCode: 'comfyui_render_failed',
+          errorMessage: polled.error,
+          finishedAt,
+        });
+        const nodePatch: CanvasNodePatch = {
+          nodeId: run.nodeId,
+          status: 'error',
+          errorMessage: polled.error,
+          lastRunId: run.id,
+          lastCompletedAt: finishedAt,
+        };
+        const updatedCanvas = await applyLocalCanvasNodePatch({
+          canvasId,
+          patch: nodePatch,
+        });
+        return {
+          run: nextRun || run,
+          nodePatch,
+          revision: updatedCanvas?.revision ?? null,
+        };
+      }
+
+      if (polled.status !== 'completed') {
+        const nextRun = await updateLocalCanvasRun({
+          canvasId,
+          runId: run.id,
+          status: 'running',
+          responsePayload: {
+            ...(run.responsePayload || {}),
+            statusMessage: polled.statusMessage,
+          },
+        });
+        const latestCanvas = await findLocalCanvasDocumentById(canvasId);
+        return {
+          run: nextRun || run,
+          nodePatch: null,
+          revision: latestCanvas?.revision ?? null,
+        };
+      }
+
+      const downloaded = await downloadComfyOutput(
+        baseUrl,
+        settings.comfyuiAuthToken,
+        polled.outputFile
+      );
+      const saved = await saveLocalMediaBuffer({
+        buffer: new Uint8Array(downloaded.buffer),
+        category: 'videos',
+        ext: downloaded.ext,
+      });
+      const durationSec = await probeMediaDurationSec(saved.absPath);
+      const media = createGeneratedMedia(saved.url, 'video', {
+        assetId: saved.key,
+        mimeType:
+          downloaded.ext === 'webm'
+            ? 'video/webm'
+            : downloaded.ext === 'mov'
+              ? 'video/quicktime'
+              : 'video/mp4',
+        size: downloaded.buffer.byteLength,
+        durationSec,
+        localPath: saved.absPath,
+      });
+      const completedAt = nowIso();
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'success',
+        outputAsset: media,
+        costCredits: 0,
+        finishedAt: completedAt,
+        responsePayload: {
+          ...(run.responsePayload || {}),
+          outputFile: polled.outputFile,
+          statusMessage: 'ComfyUI 视频生成完成',
+        },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'success',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: completedAt,
+        lastScene: run.scene,
+        costCredits: 0,
+        video: media,
+        videoHistory: [media],
+        selectedVideoIndex: 0,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const finishedAt = nowIso();
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'comfyui_poll_failed',
+        errorMessage: msg,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: msg,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
   }
 
   if (run.aiTaskId.startsWith('char-')) {
@@ -2152,7 +2452,19 @@ export async function cancelLocalCanvasNodeRun({
     cancelAgyAsyncTask(run.aiTaskId);
   }
 
-  if (run.aiTaskId?.startsWith('char-')) {
+  if (run.provider === 'comfyui' && run.aiTaskId?.startsWith('comfyui:')) {
+    const promptId = run.aiTaskId.slice('comfyui:'.length);
+    const baseUrl =
+      typeof run.responsePayload?.comfyuiBaseUrl === 'string' &&
+      run.responsePayload.comfyuiBaseUrl.trim()
+        ? run.responsePayload.comfyuiBaseUrl.trim()
+        : settings.comfyuiBaseUrl;
+    if (baseUrl) {
+      await cancelComfyPrompt(baseUrl, settings.comfyuiAuthToken, promptId).catch(
+        () => undefined
+      );
+    }
+  } else if (run.aiTaskId?.startsWith('char-')) {
     cancelCharacterAsyncTask(run.aiTaskId);
   } else if (run.provider === 'gflow' && run.aiTaskId) {
     const client = new GflowClient(settings);

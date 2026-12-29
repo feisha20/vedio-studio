@@ -1,14 +1,17 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Cpu,
   HardDrive,
   KeyRound,
   LoaderCircle,
   RefreshCw,
   Sparkles,
   Terminal,
+  Trash2,
+  Upload,
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -97,6 +100,7 @@ function GflowSettingsFields({
   settings,
   fieldErrors,
   onChange,
+  onOpenComfyTab,
 }: {
   settings: ProviderSettings;
   fieldErrors: Partial<Record<keyof ProviderSettings, string>>;
@@ -104,6 +108,7 @@ function GflowSettingsFields({
     key: K,
     value: ProviderSettings[K]
   ) => void;
+  onOpenComfyTab?: () => void;
 }) {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<GflowStatusSnapshot | null>(null);
@@ -140,6 +145,46 @@ function GflowSettingsFields({
 
   return (
     <div className="space-y-2.5">
+      {/* Visible above the fold: Hybrid Video Engine selector */}
+      <div className="space-y-1.5 rounded-lg border border-cyan-200/80 bg-cyan-50/50 p-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Label htmlFor="set-video-engine-top" className="text-[11px] font-semibold text-slate-800">
+            运行方式 / 视频生成引擎
+          </Label>
+          {settings.videoEngine === 'comfyui' && onOpenComfyTab ? (
+            <button
+              type="button"
+              onClick={onOpenComfyTab}
+              className="text-[10px] font-medium text-cyan-700 hover:underline"
+            >
+              去配置 ComfyUI 隧道与工作流 →
+            </button>
+          ) : null}
+        </div>
+        <Select
+          value={settings.videoEngine}
+          onValueChange={(value) =>
+            onChange('videoEngine', value as ProviderSettings['videoEngine'])
+          }
+        >
+          <SelectTrigger
+            id="set-video-engine-top"
+            size="sm"
+            className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className="border-slate-200 bg-white text-slate-900">
+            <SelectItem value="gflow" className="text-xs">
+              Google Flow（Omni / Veo）
+            </SelectItem>
+            <SelectItem value="comfyui" className="text-xs">
+              混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </div>
+
       <div className="grid gap-2.5 sm:grid-cols-2">
         <div className="grid gap-1">
           <Label htmlFor="set-transport" className="text-[11px] font-medium text-slate-600">
@@ -425,6 +470,348 @@ function GflowSettingsFields({
           测试连接
         </Button>
       </div>
+    </div>
+  );
+}
+
+interface ComfyWorkflowOverviewLite {
+  i2v: {
+    exists: boolean;
+    sizeBytes: number;
+    summary: {
+      nodeCount: number;
+      promptNodeIds: string[];
+      negativePromptNodeIds: string[];
+      loadImageNodeIds: string[];
+      resolutionNodeIds: string[];
+      saveVideoNodeIds: string[];
+      hasPlaceholders: boolean;
+    } | null;
+  };
+  t2v: {
+    exists: boolean;
+    sizeBytes: number;
+    summary: {
+      nodeCount: number;
+      promptNodeIds: string[];
+      negativePromptNodeIds: string[];
+      loadImageNodeIds: string[];
+      resolutionNodeIds: string[];
+      saveVideoNodeIds: string[];
+      hasPlaceholders: boolean;
+    } | null;
+  };
+}
+
+function ComfyUiVideoSettingsBlock({
+  settings,
+  fieldErrors,
+  onChange,
+}: {
+  settings: ProviderSettings;
+  fieldErrors: Partial<Record<keyof ProviderSettings, string>>;
+  onChange: <K extends keyof ProviderSettings>(
+    key: K,
+    value: ProviderSettings[K]
+  ) => void;
+}) {
+  const [testing, setTesting] = useState(false);
+  const [connInfo, setConnInfo] = useState<{
+    ok: boolean;
+    message: string;
+  } | null>(null);
+  const [overview, setOverview] = useState<ComfyWorkflowOverviewLite | null>(null);
+  const [uploadingKind, setUploadingKind] = useState<'i2v' | 't2v' | null>(null);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const i2vInputRef = useRef<HTMLInputElement | null>(null);
+  const t2vInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void fetch('/api/comfyui/workflow', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json.code === 0 && json.data) {
+          setOverview(json.data as ComfyWorkflowOverviewLite);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleTestComfy = async () => {
+    try {
+      setTesting(true);
+      setConnInfo(null);
+      const res = await fetch('/api/comfyui/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          baseUrl: settings.comfyuiBaseUrl,
+          authToken: settings.comfyuiAuthToken,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0) {
+        setConnInfo({ ok: false, message: json.message || '连接失败' });
+        toast.error(json.message || 'ComfyUI 连接失败');
+        return;
+      }
+      const d = json.data as {
+        comfyuiVersion?: string | null;
+        devices?: Array<{ name: string; vramTotalGb: number | null; vramFreeGb: number | null }>;
+        queueRunning?: number;
+        queuePending?: number;
+      };
+      const gpu = d.devices?.[0];
+      const gpuLabel = gpu
+        ? `${gpu.name}${gpu.vramFreeGb != null && gpu.vramTotalGb != null ? `（空闲 ${gpu.vramFreeGb}/${gpu.vramTotalGb} GB）` : ''}`
+        : '已连接';
+      const msg = `${d.comfyuiVersion ? `v${d.comfyuiVersion} · ` : ''}${gpuLabel} · 运行 ${d.queueRunning ?? 0} / 排队 ${d.queuePending ?? 0}`;
+      setConnInfo({ ok: true, message: msg });
+      toast.success('ComfyUI 隧道连通成功');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '连接失败';
+      setConnInfo({ ok: false, message: msg });
+      toast.error(msg);
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const handleUploadWorkflow = async (kind: 'i2v' | 't2v', file: File) => {
+    try {
+      setUploadingKind(kind);
+      const text = await file.text();
+      const res = await fetch('/api/comfyui/workflow', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ kind, workflowJson: text }),
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0) {
+        throw new Error(json.message || '上传工作流失败');
+      }
+      setOverview(json.data.overview as ComfyWorkflowOverviewLite);
+      toast.success(`已上传 ComfyUI ${kind === 'i2v' ? '图生视频 (I2V)' : '文生视频 (T2V)'} 工作流`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '上传工作流失败');
+    } finally {
+      setUploadingKind(null);
+    }
+  };
+
+  const handleDeleteWorkflow = async (kind: 'i2v' | 't2v') => {
+    try {
+      const res = await fetch(`/api/comfyui/workflow?kind=${kind}`, {
+        method: 'DELETE',
+      });
+      const json = await res.json();
+      if (json.code === 0 && json.data?.overview) {
+        setOverview(json.data.overview as ComfyWorkflowOverviewLite);
+        toast.success(`已移除 ${kind.toUpperCase()} 工作流`);
+      }
+    } catch {
+      toast.error('移除工作流失败');
+    }
+  };
+
+  const renderSummary = (info?: ComfyWorkflowOverviewLite['i2v']) => {
+    if (!info?.exists || !info.summary) return '未上传';
+    const s = info.summary;
+    const parts = [`${s.nodeCount}节点`];
+    if (s.promptNodeIds.length) parts.push(`词:#${s.promptNodeIds[0]}`);
+    if (s.loadImageNodeIds.length) parts.push(`图:#${s.loadImageNodeIds.join(',')}`);
+    if (s.resolutionNodeIds.length) parts.push(`尺寸:#${s.resolutionNodeIds[0]}`);
+    if (s.saveVideoNodeIds.length) parts.push(`输出:#${s.saveVideoNodeIds[0]}`);
+    if (s.hasPlaceholders) parts.push('含占位符');
+    return parts.join(' · ');
+  };
+
+  return (
+    <div className="space-y-2 border-t border-slate-200/80 pt-2">
+      <div className="flex items-end gap-1.5">
+        <div className="grid flex-1 gap-1">
+          <Label htmlFor="comfyuiBaseUrl" className="text-[11px] font-medium text-slate-600">
+            ComfyUI 隧道地址（本地端口转发）
+          </Label>
+          <Input
+            id="comfyuiBaseUrl"
+            value={settings.comfyuiBaseUrl}
+            onChange={(e) => onChange('comfyuiBaseUrl', e.target.value)}
+            placeholder="http://127.0.0.1:8188"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+          />
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={testing}
+          onClick={() => void handleTestComfy()}
+          className="h-7 shrink-0 gap-1 border-slate-200 bg-white px-2 text-xs text-slate-800 hover:bg-slate-100"
+        >
+          {testing ? (
+            <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+          ) : (
+            <Cpu className="size-3 text-cyan-600" aria-hidden="true" />
+          )}
+          测连通性
+        </Button>
+      </div>
+      <FieldError message={fieldErrors.comfyuiBaseUrl} />
+
+      {connInfo ? (
+        <div
+          className={`rounded-md border px-2 py-1 text-[10px] leading-4 ${
+            connInfo.ok
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-red-200 bg-red-50 text-red-700'
+          }`}
+        >
+          {connInfo.message}
+        </div>
+      ) : null}
+
+      {/* I2V / T2V API Workflow Uploaders */}
+      <div className="space-y-1.5">
+        {(['i2v', 't2v'] as const).map((kind) => {
+          const info = overview?.[kind];
+          const inputRef = kind === 'i2v' ? i2vInputRef : t2vInputRef;
+          return (
+            <div
+              key={kind}
+              className="flex items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5"
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-medium text-slate-800">
+                  {kind === 'i2v'
+                    ? '首帧图生视频 (I2V) API JSON'
+                    : '文生视频 (T2V) API JSON（可选）'}
+                </div>
+                <div className="truncate text-[10px] text-slate-500">
+                  {renderSummary(info)}
+                </div>
+              </div>
+              <input
+                ref={inputRef}
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) void handleUploadWorkflow(kind, file);
+                }}
+              />
+              <div className="flex shrink-0 items-center gap-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={uploadingKind === kind}
+                  onClick={() => inputRef.current?.click()}
+                  className="h-6 gap-1 border-slate-200 bg-white px-2 text-[10px] text-slate-700 hover:bg-slate-100"
+                >
+                  {uploadingKind === kind ? (
+                    <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Upload className="size-2.5" aria-hidden="true" />
+                  )}
+                  {info?.exists ? '替换' : '上传'}
+                </Button>
+                {info?.exists ? (
+                  <button
+                    type="button"
+                    aria-label={`移除 ${kind} 工作流`}
+                    onClick={() => void handleDeleteWorkflow(kind)}
+                    className="inline-flex size-6 items-center justify-center rounded border border-transparent text-slate-400 hover:bg-red-50 hover:text-red-600"
+                  >
+                    <Trash2 className="size-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Collapsible Advanced Overrides */}
+      <button
+        type="button"
+        onClick={() => setShowAdvanced((v) => !v)}
+        className="text-[10px] font-medium text-indigo-600 hover:underline"
+      >
+        {showAdvanced ? '收起高级节点覆盖与鉴权' : '展开高级节点覆盖与鉴权（可选）'}
+      </button>
+
+      {showAdvanced ? (
+        <div className="grid gap-1.5 rounded-md border border-slate-200 bg-white p-2 sm:grid-cols-3">
+          <div className="grid gap-0.5">
+            <Label htmlFor="comfyPromptId" className="text-[10px] text-slate-500">
+              提示词节点 ID
+            </Label>
+            <Input
+              id="comfyPromptId"
+              value={settings.comfyuiPromptNodeId}
+              onChange={(e) => onChange('comfyuiPromptNodeId', e.target.value)}
+              placeholder="留空自动识别"
+              className="h-6 border-slate-200 text-[11px]"
+            />
+          </div>
+          <div className="grid gap-0.5">
+            <Label htmlFor="comfyImgId" className="text-[10px] text-slate-500">
+              首帧 LoadImage ID
+            </Label>
+            <Input
+              id="comfyImgId"
+              value={settings.comfyuiImageNodeId}
+              onChange={(e) => onChange('comfyuiImageNodeId', e.target.value)}
+              placeholder="如 114"
+              className="h-6 border-slate-200 text-[11px]"
+            />
+          </div>
+          <div className="grid gap-0.5">
+            <Label htmlFor="comfyEndImgId" className="text-[10px] text-slate-500">
+              尾帧 LoadImage ID
+            </Label>
+            <Input
+              id="comfyEndImgId"
+              value={settings.comfyuiEndImageNodeId}
+              onChange={(e) => onChange('comfyuiEndImageNodeId', e.target.value)}
+              placeholder="可选"
+              className="h-6 border-slate-200 text-[11px]"
+            />
+          </div>
+          <div className="grid gap-0.5 sm:col-span-2">
+            <Label htmlFor="comfyNeg" className="text-[10px] text-slate-500">
+              反向提示词（可选）
+            </Label>
+            <Input
+              id="comfyNeg"
+              value={settings.comfyuiNegativePrompt}
+              onChange={(e) => onChange('comfyuiNegativePrompt', e.target.value)}
+              placeholder="low quality, blurry, watermark..."
+              className="h-6 border-slate-200 text-[11px]"
+            />
+          </div>
+          <div className="grid gap-0.5">
+            <Label htmlFor="comfyToken" className="text-[10px] text-slate-500">
+              Bearer Token
+            </Label>
+            <Input
+              id="comfyToken"
+              type="password"
+              value={settings.comfyuiAuthToken}
+              onChange={(e) => onChange('comfyuiAuthToken', e.target.value)}
+              placeholder="可选"
+              className="h-6 border-slate-200 text-[11px]"
+            />
+          </div>
+        </div>
+      ) : null}
+
+      <p className="text-[10px] leading-4 text-slate-500">
+        Colab SSH 隧道示例：<code className="rounded bg-white px-1">ssh -N -L 8188:127.0.0.1:8188 &lt;colab-host&gt;</code>。请在 ComfyUI 设置开启 Dev Mode，点击「Save (API Format)」导出工作流（适配 <code className="rounded bg-white px-1">Comfy-Org/MiniMax-H3</code>，不扣 Flow 积分）。
+      </p>
     </div>
   );
 }
@@ -916,6 +1303,7 @@ export function ProviderSettingsDialog({
   const [settings, setSettings] = useState<ProviderSettings>(() =>
     readProviderSettingsFromLocalStorage()
   );
+  const [activeTab, setActiveTab] = useState('gflow');
   const [isSaving, setIsSaving] = useState(false);
   const fieldErrors = useMemo(
     () => providerSettingsToErrorMap(settings),
@@ -950,7 +1338,7 @@ export function ProviderSettingsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 overflow-hidden border-slate-200 bg-white p-0 text-slate-900 sm:max-w-[500px]">
+      <DialogContent className="gap-0 overflow-hidden border-slate-200 bg-white p-0 text-slate-900 sm:max-w-[540px]">
         <DialogHeader className="border-b border-slate-100 px-4 py-2.5 pr-10 text-left">
           <DialogTitle className="text-[13px] font-semibold text-slate-900">
             工作台设置
@@ -958,24 +1346,69 @@ export function ProviderSettingsDialog({
         </DialogHeader>
 
         <div className="studio-scroll max-h-[70dvh] space-y-3 overflow-y-auto p-3.5">
-          <Tabs defaultValue="gflow" className="w-full">
-            <TabsList className="grid h-8 w-full grid-cols-4 rounded-md border-slate-200 bg-slate-100 p-0.5">
-              <TabsTrigger value="gflow" className="h-7 text-xs">
+          <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
+            <TabsList className="grid h-8 w-full grid-cols-5 rounded-md border-slate-200 bg-slate-100 p-0.5">
+              <TabsTrigger value="gflow" className="h-7 px-1.5 text-[11px] whitespace-nowrap">
                 Google Flow
               </TabsTrigger>
-              <TabsTrigger value="agy" className="h-7 text-xs">
+              <TabsTrigger value="comfyui" className="h-7 gap-1 px-1.5 text-[11px] whitespace-nowrap">
+                {settings.videoEngine === 'comfyui' ? (
+                  <span className="size-1.5 shrink-0 rounded-full bg-cyan-500" aria-hidden="true" />
+                ) : null}
+                ComfyUI 视频
+              </TabsTrigger>
+              <TabsTrigger value="agy" className="h-7 px-1.5 text-[11px] whitespace-nowrap">
                 Antigravity
               </TabsTrigger>
-              <TabsTrigger value="storage" className="h-7 text-xs">
+              <TabsTrigger value="storage" className="h-7 px-1.5 text-[11px] whitespace-nowrap">
                 本地存储
               </TabsTrigger>
-              <TabsTrigger value="external" className="h-7 text-xs">
+              <TabsTrigger value="external" className="h-7 px-1.5 text-[11px] whitespace-nowrap">
                 第三方密钥
               </TabsTrigger>
             </TabsList>
 
             <TabsContent value="gflow" className="mt-3">
               <GflowSettingsFields
+                settings={settings}
+                fieldErrors={fieldErrors}
+                onChange={handleChange}
+                onOpenComfyTab={() => setActiveTab('comfyui')}
+              />
+            </TabsContent>
+
+            <TabsContent value="comfyui" className="mt-3 space-y-2.5">
+              <div className="grid gap-1 rounded-lg border border-cyan-200/80 bg-cyan-50/50 p-2.5">
+                <Label htmlFor="set-video-engine-tab" className="text-[11px] font-semibold text-slate-800">
+                  视频生成引擎
+                </Label>
+                <Select
+                  value={settings.videoEngine}
+                  onValueChange={(value) =>
+                    handleChange('videoEngine', value as ProviderSettings['videoEngine'])
+                  }
+                >
+                  <SelectTrigger
+                    id="set-video-engine-tab"
+                    size="sm"
+                    className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                    <SelectItem value="gflow" className="text-xs">
+                      Google Flow（Omni / Veo）
+                    </SelectItem>
+                    <SelectItem value="comfyui" className="text-xs">
+                      混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+                <p className="text-[10px] leading-4 text-slate-600">
+                  切换为混跑模式后，仍用 Flow 免费生图 + Antigravity CLI 拆镜与配音，视频节点改走本地 SSH 隧道的 Colab MiniMax H3（ComfyUI）。
+                </p>
+              </div>
+              <ComfyUiVideoSettingsBlock
                 settings={settings}
                 fieldErrors={fieldErrors}
                 onChange={handleChange}
