@@ -1161,9 +1161,7 @@ export async function flowMcpPollTask(
   }
   if (job.status === 'failed') {
     const rawError = job.error || job.note || 'flow-mcp 生成失败';
-    const error = /cdk-overlay-backdrop|intercepts pointer events/i.test(rawError)
-      ? `${rawError}\n（Flow 浏览器窗口被浮层/弹窗遮挡，请切到常驻 Chrome 的 Flow 页面按 Esc 或关闭弹窗后重试）`
-      : rawError;
+    const error = formatFlowMcpFailureMessage(rawError);
     return {
       taskId,
       transport: 'flow-mcp',
@@ -1197,6 +1195,24 @@ export async function flowMcpPollTask(
     },
     statusMessage: job.note || '生成完成',
   };
+}
+
+export function formatFlowMcpFailureMessage(rawError: string): string {
+  const msg = String(rawError || '').trim() || 'flow-mcp 生成失败';
+  if (/cdk-overlay-backdrop|intercepts pointer events/i.test(msg)) {
+    return `${msg}\n（Flow 浏览器窗口被浮层/弹窗遮挡，请切到常驻 Chrome 的 Flow 页面按 Esc 或关闭弹窗后重试）`;
+  }
+  if (/minor in an unsafe context|include a minor/i.test(msg)) {
+    return `Google Flow 安全审核拦截（未扣积分）：提示词或上游首帧中同时出现儿童/未成年人与“咆哮、拉扯、追打”等高冲突动作。请点击「AI 按错误调整提示词」改为轻松搞笑的漫画表达后重试（若上游关键帧画面本身含拉扯/贴脸怒吼，也建议同步柔化重画）。\n原始返回：${msg}`;
+  }
+  if (
+    /blocked because|unsafe context|violates.*polic|safety filter|content policy|reword the prompt/i.test(
+      msg
+    )
+  ) {
+    return `Google Flow 内容安全审核拦截（未扣积分）：提示词或参考图触发平台安全策略，请点击「AI 按错误调整提示词」柔化动作与情绪词后重试。\n原始返回：${msg}`;
+  }
+  return msg;
 }
 
 export async function flowMcpCancelTask(

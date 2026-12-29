@@ -127,6 +127,11 @@ interface StudioInspectorProps {
     }
   ) => void;
   isExecuting: boolean;
+  repairingNodeId?: string | null;
+  onRepairNodePrompt?: (
+    nodeId: string,
+    options?: { retryMode?: 'node' | 'queue' }
+  ) => void;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
   onDuplicateNode: (nodeId: string) => void;
@@ -187,6 +192,8 @@ export function StudioInspector({
   onApplyDirectorSpec,
   onApplyViralClone,
   isExecuting,
+  repairingNodeId = null,
+  onRepairNodePrompt,
   onUpdateNode,
   onDeleteNode,
   onDuplicateNode,
@@ -1133,10 +1140,45 @@ export function StudioInspector({
             selectedNodeData.errorMessage ? (
               <div
                 role="alert"
-                className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
+                className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
               >
-                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
-                <span className="break-words">{selectedNodeData.errorMessage}</span>
+                <div className="flex gap-2">
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                  <span className="whitespace-pre-line break-words">{selectedNodeData.errorMessage}</span>
+                </div>
+                {onRepairNodePrompt && selectedNodeData.prompt.trim() ? (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={repairingNodeId === selectedNodeId || isExecuting}
+                      onClick={() => onRepairNodePrompt(selectedNodeId)}
+                      className="h-6 flex-1 gap-1 border-red-200 bg-white px-2 text-[11px] font-medium text-red-700 hover:bg-red-100/70"
+                    >
+                      {repairingNodeId === selectedNodeId ? (
+                        <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Sparkles className="size-3" aria-hidden="true" />
+                      )}
+                      {repairingNodeId === selectedNodeId
+                        ? 'AI 调整中…'
+                        : 'AI 按错误调整提示词（免费）'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={repairingNodeId === selectedNodeId || isExecuting}
+                      onClick={() =>
+                        onRepairNodePrompt(selectedNodeId, { retryMode: 'node' })
+                      }
+                      className="h-6 shrink-0 gap-1 border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      调整并重试
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
@@ -1649,13 +1691,48 @@ export function StudioInspector({
                   {charData.status === 'error' && charData.errorMessage ? (
                     <div
                       role="alert"
-                      className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
+                      className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
                     >
-                      <AlertCircle
-                        className="mt-0.5 size-3.5 shrink-0 text-red-600"
-                        aria-hidden="true"
-                      />
-                      <span className="break-words">{charData.errorMessage}</span>
+                      <div className="flex gap-2">
+                        <AlertCircle
+                          className="mt-0.5 size-3.5 shrink-0 text-red-600"
+                          aria-hidden="true"
+                        />
+                        <span className="whitespace-pre-line break-words">{charData.errorMessage}</span>
+                      </div>
+                      {onRepairNodePrompt && charData.prompt.trim() ? (
+                        <div className="flex items-center gap-1.5 pt-0.5">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={repairingNodeId === selectedNodeId || isExecuting}
+                            onClick={() => onRepairNodePrompt(selectedNodeId)}
+                            className="h-6 flex-1 gap-1 border-red-200 bg-white px-2 text-[11px] font-medium text-red-700 hover:bg-red-100/70"
+                          >
+                            {repairingNodeId === selectedNodeId ? (
+                              <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Sparkles className="size-3" aria-hidden="true" />
+                            )}
+                            {repairingNodeId === selectedNodeId
+                              ? 'AI 调整中…'
+                              : 'AI 按错误调整提示词（免费）'}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={repairingNodeId === selectedNodeId || isExecuting}
+                            onClick={() =>
+                              onRepairNodePrompt(selectedNodeId, { retryMode: 'node' })
+                            }
+                            className="h-6 shrink-0 gap-1 border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                          >
+                            调整并重试
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -2614,10 +2691,47 @@ export function StudioInspector({
             selectedNodeData.errorMessage ? (
               <div
                 role="alert"
-                className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
+                className="space-y-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
               >
-                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
-                <span className="break-words">{selectedNodeData.errorMessage}</span>
+                <div className="flex gap-2">
+                  <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" aria-hidden="true" />
+                  <span className="whitespace-pre-line break-words">{selectedNodeData.errorMessage}</span>
+                </div>
+                {onRepairNodePrompt &&
+                !isVideoAssemble &&
+                selectedNodeData.prompt.trim() ? (
+                  <div className="flex items-center gap-1.5 pt-0.5">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={repairingNodeId === selectedNodeId || isExecuting}
+                      onClick={() => onRepairNodePrompt(selectedNodeId)}
+                      className="h-6 flex-1 gap-1 border-red-200 bg-white px-2 text-[11px] font-medium text-red-700 hover:bg-red-100/70"
+                    >
+                      {repairingNodeId === selectedNodeId ? (
+                        <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Sparkles className="size-3" aria-hidden="true" />
+                      )}
+                      {repairingNodeId === selectedNodeId
+                        ? 'AI 调整中…'
+                        : 'AI 按错误调整提示词（免费）'}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={repairingNodeId === selectedNodeId || isExecuting}
+                      onClick={() =>
+                        onRepairNodePrompt(selectedNodeId, { retryMode: 'node' })
+                      }
+                      className="h-6 shrink-0 gap-1 border-indigo-200 bg-white px-2 text-[11px] font-medium text-indigo-700 hover:bg-indigo-50"
+                    >
+                      调整并重试
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 

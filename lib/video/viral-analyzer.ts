@@ -365,7 +365,9 @@ ${adaptInstruction}
 - plan.shots 固定输出 ${shotCount} 个镜头，每镜 durationSec 取整数 4、6、8 或 10。
 - ${existingNames.length > 0 ? `当前项目已有角色：${existingNames.map((n) => `@${n}`).join('、')}，如复刻用到可直接复用完全一致的 name（不加 @）。` : 'characters 控制在 0-3 个核心角色（纯风景/产品可为空数组 []）。'}
 - 所有提示词字段必须全部使用【简体中文】，不要输出英文提示词。
-- 每个 shot.imagePrompt 和 shot.videoPrompt 都必须以 "画面中不要出现任何文字：" 开头；所有 shot.videoPrompt 末尾必须带上「仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐。」。`;
+- 每个 shot.imagePrompt 和 shot.videoPrompt 都必须以 "画面中不要出现任何文字：" 开头；所有 shot.videoPrompt 末尾必须带上「仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐。」。
+- Google Flow 内容安全合规：涉及儿童/学生/亲子搞笑冲突时，严禁出现“暴怒咆哮、贴脸怒吼、揪衣领、推搡拉扯、挥拖鞋/武器追打、摔砸物品”等易触发 minor in an unsafe context 的高冲突描写，改用零肢体接触的夸张漫画喜剧动作（如扶额长叹、头顶冒搞笑白烟、手举试卷发抖、瞪眼石化、叉腰摊手、孩子眨眼发呆或偷笑）。
+- 单镜首帧连贯动作：每个 shot.videoPrompt 仅描述当前首帧所在单一场景的 4–8 秒连贯运镜与动作，禁止在单镜头内写多场景硬切（如“迅速切至室外再秒切回室内”）。`;
 }
 
 function extractJsonBlock(raw: string): Record<string, unknown> {

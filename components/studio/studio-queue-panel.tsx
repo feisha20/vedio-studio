@@ -9,6 +9,7 @@ import {
   Play,
   RotateCcw,
   SkipForward,
+  Sparkles,
   Square,
   X,
 } from 'lucide-react';
@@ -56,6 +57,8 @@ interface StudioQueuePanelProps {
   onStop: () => void;
   onRunPending: () => void;
   onSelectNode: (nodeId: string) => void;
+  repairingNodeId?: string | null;
+  onRepairCurrentPrompt?: (nodeId: string, autoRetry: boolean) => void;
 }
 
 export function StudioQueuePanel({
@@ -71,6 +74,8 @@ export function StudioQueuePanel({
   onStop,
   onRunPending,
   onSelectNode,
+  repairingNodeId = null,
+  onRepairCurrentPrompt,
 }: StudioQueuePanelProps) {
   if (!open) return null;
 
@@ -246,14 +251,50 @@ export function StudioQueuePanel({
         </div>
 
         {errorItem?.errorMessage ? (
-          <div className="flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-4 text-red-800">
-            <AlertCircle
-              className="mt-0.5 size-3 shrink-0 text-red-600"
-              aria-hidden="true"
-            />
-            <span className="line-clamp-3 break-words">
-              {errorItem.title}：{errorItem.errorMessage}
-            </span>
+          <div className="space-y-1.5 rounded-md border border-red-200 bg-red-50 px-2 py-1.5 text-[10px] leading-4 text-red-800">
+            <div className="flex items-start gap-1.5">
+              <AlertCircle
+                className="mt-0.5 size-3 shrink-0 text-red-600"
+                aria-hidden="true"
+              />
+              <span className="line-clamp-4 break-words">
+                {errorItem.title}：{errorItem.errorMessage}
+              </span>
+            </div>
+            {onRepairCurrentPrompt &&
+            (errorItem.nodeType === 'video' ||
+              errorItem.nodeType === 'image' ||
+              errorItem.nodeType === 'character') ? (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={repairingNodeId === errorItem.nodeId}
+                  onClick={() => onRepairCurrentPrompt(errorItem.nodeId, false)}
+                  className="h-5 flex-1 gap-1 border-red-200 bg-white px-2 text-[10px] font-medium text-red-700 hover:bg-red-100/70"
+                >
+                  {repairingNodeId === errorItem.nodeId ? (
+                    <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Sparkles className="size-2.5" aria-hidden="true" />
+                  )}
+                  {repairingNodeId === errorItem.nodeId
+                    ? 'AI 调整中…'
+                    : 'AI 调整提示词（免费）'}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={repairingNodeId === errorItem.nodeId}
+                  onClick={() => onRepairCurrentPrompt(errorItem.nodeId, true)}
+                  className="h-5 shrink-0 gap-1 border-indigo-200 bg-white px-2 text-[10px] font-medium text-indigo-700 hover:bg-indigo-50"
+                >
+                  调整并重试
+                </Button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </div>

@@ -64,6 +64,10 @@ import {
 import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
 import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
 import {
+  buildErrorAwarePromptRepairInstruction,
+  parsePromptRepairResponse,
+} from '@/shared/lib/canvas/prompt-repair';
+import {
   buildStoryboardCanvasSubgraph,
   type StoryboardPlan,
 } from '@/shared/lib/canvas/storyboard';
@@ -245,6 +249,7 @@ function StudioWorkspaceInner({
     initialCanvas.graph.nodes[0]?.id || null
   );
   const [executingNodeIds, setExecutingNodeIds] = useState<Record<string, boolean>>({});
+  const [repairingNodeId, setRepairingNodeId] = useState<string | null>(null);
   const [lightboxMedia, setLightboxMedia] = useState<{
     url: string;
     kind: 'image' | 'video';
@@ -1174,6 +1179,153 @@ function StudioWorkspaceInner({
       );
     },
     [pushHistory, scheduleSave]
+  );
+
+  const handleRepairNodePromptFromError = useCallback(
+    async (
+      nodeId: string,
+      options?: { retryMode?: 'node' | 'queue' }
+    ) => {
+      const target = rawNodesRef.current.find((n) => n.id === nodeId);
+      if (!target || target.type === 'note') return;
+
+      const normalized = normalizeCanvasNodeData(target.type, target.data);
+      if (
+        normalized.nodeType === 'note' ||
+        (normalized.nodeType === 'video' &&
+          (normalized.model === 'gflow-video-assemble' ||
+            normalized.referenceMode === 'video_assemble'))
+      ) {
+        return;
+      }
+
+      const currentPrompt = normalized.prompt.trim();
+      if (!currentPrompt) {
+        toast.error('当前节点没有可调整的提示词内容');
+        return;
+      }
+
+      const errorMessage =
+        normalized.errorMessage?.trim() ||
+        queueItemsRef.current
+          .find((it) => it.nodeId === nodeId)
+          ?.errorMessage?.trim() ||
+        '';
+      if (!errorMessage) {
+        toast.error('当前节点没有可参考的报错信息');
+        return;
+      }
+
+      const upstreamEdges = rawEdgesRef.current.filter((e) => e.target === nodeId);
+      const upstreamImageNode = upstreamEdges
+        .map((e) => rawNodesRef.current.find((n) => n.id === e.source))
+        .find((n) => n && n.type === 'image');
+      const upstreamImageData = upstreamImageNode
+        ? normalizeCanvasNodeData(upstreamImageNode.type, upstreamImageNode.data)
+        : null;
+      const upstreamImageUrl =
+        upstreamImageData?.nodeType === 'image' &&
+        upstreamImageData.image?.url?.startsWith('/api/media/local/')
+          ? upstreamImageData.image.url
+          : null;
+
+      try {
+        setRepairingNodeId(nodeId);
+        const instruction = buildErrorAwarePromptRepairInstruction({
+          nodeType: normalized.nodeType,
+          title: normalized.title || '',
+          currentPrompt,
+          errorMessage,
+          referenceMode:
+            normalized.nodeType === 'video' ? normalized.referenceMode : null,
+          hasUpstreamImage: Boolean(upstreamImageUrl),
+          upstreamImageTitle: upstreamImageData?.title || null,
+        });
+
+        const res = await fetch('/api/agy/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            prompt: instruction,
+            model: agyDefaultModel || undefined,
+            imageUrls: upstreamImageUrl ? [upstreamImageUrl] : undefined,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || json.code !== 0 || !json.data?.text) {
+          throw new Error(json.message || 'AI 调整提示词失败');
+        }
+
+        const repaired = parsePromptRepairResponse(
+          String(json.data.text),
+          currentPrompt
+        );
+
+        pushHistory();
+        const nextNodes = rawNodesRef.current.map((node) => {
+          if (node.id !== nodeId) return node;
+          return {
+            ...node,
+            data: normalizeCanvasNodeData(node.type, {
+              ...(node.data || {}),
+              prompt: repaired.prompt,
+              status: 'idle',
+              errorMessage: null,
+            }),
+          };
+        });
+        rawNodesRef.current = nextNodes;
+        setRawNodes(nextNodes);
+
+        const nextQueueItems = queueItemsRef.current.map((it) =>
+          it.nodeId === nodeId
+            ? {
+                ...it,
+                status: it.status === 'failed' ? ('pending' as const) : it.status,
+                errorMessage: undefined,
+              }
+            : it
+        );
+        queueItemsRef.current = nextQueueItems;
+        setQueueItems(nextQueueItems);
+
+        setSelectedNodeId(nodeId);
+        setInspectorOpen(true);
+
+        const saved = await persistGraph();
+        if (!saved) {
+          toast.warning('提示词已调整，但保存画布失败，请手动保存后再试');
+          return;
+        }
+
+        toast.success(`已按报错调整提示词：${repaired.reason}`);
+        if (repaired.upstreamHint) {
+          toast.info(`上游关键帧建议：${repaired.upstreamHint}`, {
+            duration: 8000,
+          });
+        }
+
+        if (options?.retryMode === 'node') {
+          void handleRunNode(nodeId);
+        } else if (options?.retryMode === 'queue') {
+          void runQueueFromIndex(nextQueueItems, queueIndex);
+        }
+      } catch (error) {
+        toast.error(
+          error instanceof Error ? error.message : 'AI 调整提示词失败'
+        );
+      } finally {
+        setRepairingNodeId(null);
+      }
+    },
+    [
+      agyDefaultModel,
+      handleRunNode,
+      persistGraph,
+      pushHistory,
+      queueIndex,
+      runQueueFromIndex,
+    ]
   );
 
   const handleApplyViralClone = useCallback(
@@ -2123,6 +2275,13 @@ function StudioWorkspaceInner({
               setSelectedNodeId(id);
               setInspectorOpen(true);
             }}
+            repairingNodeId={repairingNodeId}
+            onRepairCurrentPrompt={(nodeId, autoRetry) =>
+              void handleRepairNodePromptFromError(
+                nodeId,
+                autoRetry ? { retryMode: 'queue' } : undefined
+              )
+            }
           />
         </main>
 
@@ -2182,6 +2341,10 @@ function StudioWorkspaceInner({
             isExecuting={Boolean(
               selectedNodeId && executingNodeIds[selectedNodeId]
             )}
+            repairingNodeId={repairingNodeId}
+            onRepairNodePrompt={(nodeId, options) =>
+              void handleRepairNodePromptFromError(nodeId, options)
+            }
             onUpdateNode={handleUpdateNode}
             onDeleteNode={handleDeleteNode}
             onDuplicateNode={handleDuplicateNode}
