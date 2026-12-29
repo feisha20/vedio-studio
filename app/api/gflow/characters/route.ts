@@ -24,7 +24,11 @@ export async function GET(request: Request) {
       return respErr('请先为当前画布绑定一个 Google Flow 项目。');
     }
 
-    const characters = await client.listCharacters(projectId);
+    const syncThumbnails = url.searchParams.get('syncThumbnails') === '1';
+    const characters = await client.listCharacters(projectId, {
+      useCache: !syncThumbnails,
+      syncThumbnails,
+    });
     return respData({ characters });
   } catch (error) {
     return respErr(

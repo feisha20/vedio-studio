@@ -17,6 +17,7 @@ import {
   StickyNote,
   Trash2,
   Upload,
+  UserRound,
   Video,
   X,
 } from 'lucide-react';
@@ -56,6 +57,7 @@ import {
 } from '@/shared/lib/canvas/model-options';
 import type {
   CanvasAudioNodeData,
+  CanvasCharacterNodeData,
   CanvasImageNodeData,
   CanvasNodeData,
   CanvasNodeMedia,
@@ -94,7 +96,9 @@ interface StudioInspectorProps {
   agyLoading: boolean;
   onRefreshAgyModels: () => void;
   nodeCounts: Record<CanvasNodeType, number>;
+  flowProjectId?: string | null;
   flowProjectTitle: string | null;
+  onRefreshCharacters?: (syncThumbnails?: boolean) => void;
   isExecuting: boolean;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -122,6 +126,8 @@ function TypeIcon({
       return <StickyNote className={className} aria-hidden="true" />;
     case 'text':
       return <FileText className={className} aria-hidden="true" />;
+    case 'character':
+      return <UserRound className={className} aria-hidden="true" />;
     case 'image':
       return <ImageIcon className={className} aria-hidden="true" />;
     case 'video':
@@ -142,7 +148,9 @@ export function StudioInspector({
   agyLoading,
   onRefreshAgyModels,
   nodeCounts,
+  flowProjectId,
   flowProjectTitle,
+  onRefreshCharacters,
   isExecuting,
   onUpdateNode,
   onDeleteNode,
@@ -179,6 +187,9 @@ export function StudioInspector({
               {flowProjectTitle || '尚未绑定（可在顶部栏选择）'}
             </div>
             <div className="mt-2.5 flex flex-wrap gap-1.5 text-[11px] text-slate-600">
+              <span className="rounded border border-violet-200 bg-violet-50 px-1.5 py-0.5 text-violet-800">
+                角色 {nodeCounts.character}
+              </span>
               <span className="rounded border border-slate-200 bg-white px-1.5 py-0.5">
                 图片 {nodeCounts.image}
               </span>
@@ -199,7 +210,16 @@ export function StudioInspector({
               添加节点
             </h2>
             <div className="grid grid-cols-2 gap-2">
-              {(['image', 'video', 'audio', 'text', 'note'] as CanvasNodeType[]).map(
+              {(
+                [
+                  'character',
+                  'image',
+                  'video',
+                  'audio',
+                  'text',
+                  'note',
+                ] as CanvasNodeType[]
+              ).map(
                 (type) => {
                   const meta = NODE_TYPE_META[type];
                   return (
@@ -250,7 +270,7 @@ export function StudioInspector({
               </kbd>
             </div>
             <p className="pt-1 text-[10px] leading-4 text-slate-500">
-              从节点右侧圆点拖到另一节点左侧圆点，即可将首帧、尾帧、源视频或旁白传入下游。
+              从节点右侧圆点拖到另一节点左侧圆点，即可将角色、首帧、尾帧、源视频或旁白传入下游。
             </p>
           </div>
         </div>
@@ -266,12 +286,17 @@ export function StudioInspector({
 
   const handleUploadFile = async (file: File) => {
     const nodeType = selectedNodeData.nodeType;
-    if (nodeType !== 'image' && nodeType !== 'video' && nodeType !== 'audio') {
+    if (
+      nodeType !== 'image' &&
+      nodeType !== 'video' &&
+      nodeType !== 'audio' &&
+      nodeType !== 'character'
+    ) {
       return;
     }
 
     const endpoint =
-      nodeType === 'image'
+      nodeType === 'image' || nodeType === 'character'
         ? '/api/canvas/uploads/images'
         : nodeType === 'video'
           ? '/api/canvas/uploads/videos'
@@ -291,7 +316,11 @@ export function StudioInspector({
         throw new Error('上传成功但未返回地址');
       }
 
-      if (nodeType === 'image') {
+      if (nodeType === 'character') {
+        onUpdateNode(selectedNodeId, {
+          avatar: media,
+        } as Partial<CanvasNodeData>);
+      } else if (nodeType === 'image') {
         const img = selectedNodeData as CanvasImageNodeData;
         onUpdateNode(selectedNodeId, {
           image: media,
@@ -353,15 +382,19 @@ export function StudioInspector({
     try {
       setPolishing(true);
       const kindLabel =
-        selectedNodeData.nodeType === 'image'
-          ? '静态关键帧生图'
-          : selectedNodeData.nodeType === 'video'
-            ? '视频分镜生成'
-            : '配音旁白台词';
+        selectedNodeData.nodeType === 'character'
+          ? '角色外观设定'
+          : selectedNodeData.nodeType === 'image'
+            ? '静态关键帧生图'
+            : selectedNodeData.nodeType === 'video'
+              ? '视频分镜生成'
+              : '配音旁白台词';
       const instruction =
         selectedNodeData.nodeType === 'audio'
           ? `请润色以下配音旁白文案，让语气自然流畅、适合中文口播朗读，直接输出最终文案：\n\n${rawPrompt}`
-          : `请将以下${kindLabel}提示词润色为画面感强、运镜与光影具体的专业提示词（保留原意，强调画面中不要出现乱码文字），直接输出最终提示词正文：\n\n${rawPrompt}`;
+          : selectedNodeData.nodeType === 'character'
+            ? `请将以下角色外观描述润色为适合 Google Flow 角色实体创建的细致肖像描述（含画风比例、脸型神态、发型头饰、服饰材质与光影，强调无文字水印），直接输出最终描述：\n\n${rawPrompt}`
+            : `请将以下${kindLabel}提示词润色为画面感强、运镜与光影具体的专业提示词（保留原意，强调画面中不要出现乱码文字），直接输出最终提示词正文：\n\n${rawPrompt}`;
 
       const res = await fetch('/api/agy/run', {
         method: 'POST',
@@ -390,21 +423,28 @@ export function StudioInspector({
   };
 
   const runButtonLabel =
-    selectedNodeData.nodeType === 'audio' &&
-    selectedNodeData.model === 'gflow-edge-tts'
-      ? '合成配音（免费）'
-      : isVideoAssemble
-        ? '开始拼接（免积分）'
-        : selectedNodeData.nodeType === 'text'
-          ? '运行 AI 处理'
-          : selectedNodeData.nodeType === 'image'
-            ? '生成图片'
-            : selectedNodeData.nodeType === 'video'
-              ? '生成视频'
-              : '执行节点';
+    selectedNodeData.nodeType === 'character'
+      ? selectedNodeData.characterMode === 'existing'
+        ? '同步角色状态'
+        : selectedNodeData.entityId
+          ? '重新创建角色'
+          : '创建并入库角色'
+      : selectedNodeData.nodeType === 'audio' &&
+          selectedNodeData.model === 'gflow-edge-tts'
+        ? '合成配音（免费）'
+        : isVideoAssemble
+          ? '开始拼接（免积分）'
+          : selectedNodeData.nodeType === 'text'
+            ? '运行 AI 处理'
+            : selectedNodeData.nodeType === 'image'
+              ? '生成图片'
+              : selectedNodeData.nodeType === 'video'
+                ? '生成视频'
+                : '执行节点';
 
   const currentAccept =
-    selectedNodeData.nodeType === 'image'
+    selectedNodeData.nodeType === 'image' ||
+    selectedNodeData.nodeType === 'character'
       ? 'image/png,image/jpeg,image/webp,image/gif'
       : selectedNodeData.nodeType === 'video'
         ? 'video/mp4,video/quicktime,video/webm'
@@ -709,6 +749,484 @@ export function StudioInspector({
             </div>
           </div>
         ) : null}
+
+        {/* CHARACTER */}
+        {selectedNodeData.nodeType === 'character'
+          ? (() => {
+              const charData = selectedNodeData as CanvasCharacterNodeData;
+              const upstreamAvatar = upstreamBadges.find(
+                (b) => b.nodeType === 'image'
+              );
+              const upstreamDesc = upstreamBadges.find(
+                (b) => b.nodeType === 'text' || b.nodeType === 'note'
+              );
+              return (
+                <div className="space-y-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (file) void handleUploadFile(file);
+                    }}
+                  />
+
+                  {/* Mode Switch */}
+                  <div
+                    role="tablist"
+                    aria-label="角色来源"
+                    className="grid grid-cols-2 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
+                  >
+                    {(
+                      [
+                        { id: 'existing', label: '引用已有角色' },
+                        { id: 'create', label: '新建 Flow 角色' },
+                      ] as const
+                    ).map((tab) => {
+                      const active = charData.characterMode === tab.id;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          role="tab"
+                          aria-selected={active}
+                          onClick={() =>
+                            onUpdateNode(selectedNodeId, {
+                              characterMode: tab.id,
+                            } as Partial<CanvasNodeData>)
+                          }
+                          className={`h-7 rounded-md text-xs font-medium transition ${
+                            active
+                              ? 'bg-white text-slate-900 shadow-xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {!flowProjectId ? (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                      请先在顶部栏绑定一个 Google Flow 项目后再创建或引用角色。
+                    </div>
+                  ) : null}
+
+                  {charData.characterMode === 'existing' ? (
+                    <div className="space-y-2.5">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-medium text-slate-600">
+                            当前项目角色（{characters.length}）
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onRefreshCharacters?.(true)}
+                            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                          >
+                            <RefreshCw className="size-3" aria-hidden="true" />
+                            刷新
+                          </button>
+                        </div>
+
+                        {characters.length === 0 ? (
+                          <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 px-3 py-4 text-center text-[11px] text-slate-500">
+                            当前项目暂无已入库角色，可切换到「新建 Flow 角色」创建。
+                          </div>
+                        ) : (
+                          <div className="space-y-1">
+                            {characters.map((ch) => {
+                              const active =
+                                Boolean(charData.entityId) &&
+                                charData.entityId === ch.entityId;
+                              return (
+                                <button
+                                  key={ch.entityId || ch.displayName}
+                                  type="button"
+                                  onClick={() =>
+                                    onUpdateNode(selectedNodeId, {
+                                      characterMode: 'existing',
+                                      characterName: ch.displayName,
+                                      title: `@${ch.displayName}`,
+                                      entityId: ch.entityId,
+                                      flowProjectId: flowProjectId || null,
+                                      thumbnailMediaId: ch.thumbnailMediaId,
+                                      avatar: ch.thumbnailUrl
+                                        ? {
+                                            url: ch.thumbnailUrl,
+                                            source: 'generated',
+                                            localPath:
+                                              ch.thumbnailLocalPath || null,
+                                          }
+                                        : charData.avatar,
+                                      voice: ch.voice || '',
+                                      personality:
+                                        ch.personality || charData.personality,
+                                      status: 'success',
+                                      errorMessage: null,
+                                    } as Partial<CanvasNodeData>)
+                                  }
+                                  className={`flex w-full items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-left transition ${
+                                    active
+                                      ? 'border-violet-400 bg-violet-50 ring-1 ring-inset ring-violet-200'
+                                      : 'border-slate-200 bg-white hover:bg-slate-50'
+                                  }`}
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    {ch.thumbnailUrl ? (
+                                      <img
+                                        src={getMediaDisplayUrl(ch.thumbnailUrl)}
+                                        alt={ch.displayName}
+                                        className="size-8 shrink-0 rounded-md border border-slate-200 bg-slate-100 object-cover object-top"
+                                      />
+                                    ) : (
+                                      <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-violet-200 bg-violet-50 text-violet-600">
+                                        <UserRound className="size-3.5" aria-hidden="true" />
+                                      </span>
+                                    )}
+                                    <div className="min-w-0">
+                                      <div className="truncate text-xs font-semibold text-slate-900">
+                                        @{ch.displayName}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">
+                                        {ch.voice ? `声线: ${ch.voice}` : '默认声线'}
+                                        {ch.entityId
+                                          ? ` · ID: ${ch.entityId.slice(0, 8)}`
+                                          : ''}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {active ? (
+                                    <span className="shrink-0 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-medium text-violet-800">
+                                      已绑定
+                                    </span>
+                                  ) : null}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px] font-medium text-slate-600">
+                            定妆照预览
+                          </Label>
+                          <div className="flex items-center gap-1.5">
+                            {charData.avatar?.url ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onPreviewMedia({
+                                    url: getMediaDisplayUrl(charData.avatar!.url),
+                                    kind: 'image',
+                                    title:
+                                      charData.title ||
+                                      `@${charData.characterName || '角色'}`,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:bg-slate-100 hover:text-indigo-600"
+                              >
+                                <Maximize2 className="size-2.5" aria-hidden="true" />
+                                放大
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              disabled={uploading}
+                              onClick={() => fileInputRef.current?.click()}
+                              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:bg-violet-50"
+                            >
+                              <Upload className="size-2.5" aria-hidden="true" />
+                              {uploading
+                                ? '上传中…'
+                                : charData.avatar?.url
+                                  ? '更换'
+                                  : '上传头像'}
+                            </button>
+                            {charData.avatar?.url ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateNode(selectedNodeId, {
+                                    avatar: null,
+                                  } as Partial<CanvasNodeData>)
+                                }
+                                className="text-[10px] text-slate-500 hover:text-red-600"
+                              >
+                                清除
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                        {charData.avatar?.url ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onPreviewMedia({
+                                url: getMediaDisplayUrl(charData.avatar!.url),
+                                kind: 'image',
+                                title:
+                                  charData.title ||
+                                  `@${charData.characterName || '角色'}`,
+                              })
+                            }
+                            className="group relative block aspect-[16/10] w-full cursor-zoom-in overflow-hidden rounded-lg border border-violet-200 bg-slate-100"
+                          >
+                            <img
+                              src={getMediaDisplayUrl(charData.avatar.url)}
+                              alt={charData.characterName || '角色头像'}
+                              className="h-full w-full object-cover object-top transition duration-200 group-hover:scale-[1.02]"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-md border border-slate-200 bg-white/90 text-slate-700 opacity-0 shadow-xs transition group-hover:opacity-100"
+                            >
+                              <Maximize2 className="size-3" />
+                            </span>
+                          </button>
+                        ) : null}
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label
+                          htmlFor="ins-char-existing-desc"
+                          className="text-[11px] font-medium text-slate-600"
+                        >
+                          人设备注（连线到文本节点时自动传递）
+                        </Label>
+                        <Textarea
+                          id="ins-char-existing-desc"
+                          value={charData.prompt}
+                          onChange={(e) =>
+                            onUpdateNode(selectedNodeId, {
+                              prompt: e.target.value,
+                            } as Partial<CanvasNodeData>)
+                          }
+                          placeholder="简述角色外形、服装或性格特征…"
+                          className="min-h-[60px] border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5">
+                      {charData.entityId ? (
+                        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-[11px] text-emerald-800">
+                          <span className="truncate font-medium">
+                            已入库 Flow · ID: {charData.entityId.slice(0, 8)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateNode(selectedNodeId, {
+                                entityId: null,
+                                thumbnailMediaId: null,
+                                status: 'idle',
+                              } as Partial<CanvasNodeData>)
+                            }
+                            className="shrink-0 text-[10px] underline hover:text-emerald-950"
+                          >
+                            解绑新建
+                          </button>
+                        </div>
+                      ) : null}
+
+                      <div className="space-y-1">
+                        <Label
+                          htmlFor="ins-char-name"
+                          className="text-[11px] font-medium text-slate-600"
+                        >
+                          角色名称
+                        </Label>
+                        <Input
+                          id="ins-char-name"
+                          value={charData.characterName}
+                          onChange={(e) => {
+                            const nextName = e.target.value;
+                            onUpdateNode(selectedNodeId, {
+                              characterName: nextName,
+                              ...(nextName.trim()
+                                ? { title: `@${nextName.trim()}` }
+                                : {}),
+                            } as Partial<CanvasNodeData>);
+                          }}
+                          placeholder="例如：诸葛亮 / LinMei"
+                          className="h-8 border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <Label
+                            htmlFor="ins-char-prompt"
+                            className="text-[11px] font-medium text-slate-600"
+                          >
+                            外观描述（facePrompt）
+                          </Label>
+                          <button
+                            type="button"
+                            disabled={polishing}
+                            onClick={() => void handlePolishPrompt()}
+                            className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10px] font-medium text-indigo-600 transition hover:bg-indigo-50 disabled:opacity-50"
+                          >
+                            {polishing ? (
+                              <LoaderCircle className="size-2.5 animate-spin" aria-hidden="true" />
+                            ) : (
+                              <Sparkles className="size-2.5" aria-hidden="true" />
+                            )}
+                            AI 润色
+                          </button>
+                        </div>
+                        <Textarea
+                          id="ins-char-prompt"
+                          value={charData.prompt}
+                          onChange={(e) =>
+                            onUpdateNode(selectedNodeId, {
+                              prompt: e.target.value,
+                            } as Partial<CanvasNodeData>)
+                          }
+                          placeholder={
+                            upstreamDesc
+                              ? `已接入上游「${upstreamDesc.title}」，可补充细节或留空直接使用…`
+                              : '描述画风、脸型、发型、服饰与光影…'
+                          }
+                          className="min-h-[76px] border-slate-300 bg-white text-xs leading-5 text-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label
+                          htmlFor="ins-char-body"
+                          className="text-[11px] font-medium text-slate-600"
+                        >
+                          服装与体型（可选，用于三视图）
+                        </Label>
+                        <Input
+                          id="ins-char-body"
+                          value={charData.bodyPrompt}
+                          onChange={(e) =>
+                            onUpdateNode(selectedNodeId, {
+                              bodyPrompt: e.target.value,
+                            } as Partial<CanvasNodeData>)
+                          }
+                          placeholder="例如：绯红镶金东吴战甲，披风，腰佩长剑"
+                          className="h-8 border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <Label
+                          htmlFor="ins-char-voice"
+                          className="text-[11px] font-medium text-slate-600"
+                        >
+                          预设声线（可选）
+                        </Label>
+                        <Input
+                          id="ins-char-voice"
+                          value={charData.voice}
+                          onChange={(e) =>
+                            onUpdateNode(selectedNodeId, {
+                              voice: e.target.value,
+                            } as Partial<CanvasNodeData>)
+                          }
+                          placeholder="例如：Aoede / Puck / Kore（留空用默认）"
+                          className="h-8 border-slate-300 bg-white text-xs text-slate-900"
+                        />
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between">
+                          <Label className="text-[11px] font-medium text-slate-600">
+                            定妆参考图（可选，上传则零图片配额）
+                          </Label>
+                          <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => fileInputRef.current?.click()}
+                            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-violet-700 hover:bg-violet-50"
+                          >
+                            <Upload className="size-2.5" aria-hidden="true" />
+                            {uploading
+                              ? '上传中…'
+                              : charData.avatar?.url
+                                ? '更换'
+                                : '上传本地头像'}
+                          </button>
+                        </div>
+                        {charData.avatar?.url ? (
+                          <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 p-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onPreviewMedia({
+                                  url: getMediaDisplayUrl(charData.avatar!.url),
+                                  kind: 'image',
+                                  title:
+                                    charData.title ||
+                                    `@${charData.characterName || '角色'}`,
+                                })
+                              }
+                              className="flex min-w-0 cursor-zoom-in items-center gap-2 text-left"
+                            >
+                              <img
+                                src={getMediaDisplayUrl(charData.avatar.url)}
+                                alt="定妆照"
+                                className="size-10 shrink-0 rounded object-cover object-top"
+                              />
+                              <span className="truncate text-[11px] text-emerald-800 underline-offset-2 hover:underline">
+                                已绑定定妆照（点击放大）
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateNode(selectedNodeId, {
+                                  avatar: null,
+                                } as Partial<CanvasNodeData>)
+                              }
+                              className="shrink-0 text-[10px] text-slate-500 hover:text-red-600"
+                            >
+                              清除
+                            </button>
+                          </div>
+                        ) : upstreamAvatar ? (
+                          <div className="rounded-md border border-violet-200 bg-violet-50 px-2.5 py-1.5 text-[11px] text-violet-800">
+                            将自动使用上游图片「{upstreamAvatar.title}」作为定妆照入库。
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  )}
+
+                  {charData.status === 'error' && charData.errorMessage ? (
+                    <div
+                      role="alert"
+                      className="flex gap-2 rounded-lg border border-red-200 bg-red-50 p-2.5 text-[11px] leading-4 text-red-800"
+                    >
+                      <AlertCircle
+                        className="mt-0.5 size-3.5 shrink-0 text-red-600"
+                        aria-hidden="true"
+                      />
+                      <span className="break-words">{charData.errorMessage}</span>
+                    </div>
+                  ) : null}
+
+                  <p className="rounded-md border border-slate-200/80 bg-slate-50 px-2.5 py-1.5 text-[10px] leading-4 text-slate-500">
+                    连线到下游「图片」或「视频（参考图 / 自动）」节点后，自动注入该角色实体锁定人物一致性；同时兼容在提示词中直接写{' '}
+                    <code className="rounded bg-white px-1 text-violet-700">
+                      @{charData.characterName || '角色名'}
+                    </code>
+                    。
+                  </p>
+                </div>
+              );
+            })()
+          : null}
 
         {/* IMAGE / VIDEO / AUDIO */}
         {selectedNodeData.nodeType === 'image' ||

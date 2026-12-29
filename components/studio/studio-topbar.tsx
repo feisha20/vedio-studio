@@ -57,6 +57,7 @@ import {
   SelectValue,
 } from '@/shared/components/ui/select';
 import { Textarea } from '@/shared/components/ui/textarea';
+import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 
 interface StudioTopbarProps {
   canvasId: string;
@@ -76,6 +77,8 @@ interface StudioTopbarProps {
   onImportJsonClick: () => void;
   onProjectBound: (projectId: string | null, title: string | null) => void;
   onCharactersChange: (characters: GflowCharacter[]) => void;
+  onAddCharacterToCanvas?: (character: GflowCharacter) => void;
+  refreshCharactersTrigger?: number | { seq: number; syncThumbnails?: boolean };
   onSettingsSaved?: () => void;
 }
 
@@ -123,6 +126,8 @@ export function StudioTopbar({
   onImportJsonClick,
   onProjectBound,
   onCharactersChange,
+  onAddCharacterToCanvas,
+  refreshCharactersTrigger,
   onSettingsSaved,
 }: StudioTopbarProps) {
   const [titleDraft, setTitleDraft] = useState(canvasTitle);
@@ -236,12 +241,15 @@ export function StudioTopbar({
   );
 
   const fetchCharacters = useCallback(
-    async (pid: string, openToast = false) => {
+    async (pid: string, openToast = false, syncThumbnails = false) => {
       if (!pid) return;
       try {
         setLoadingChars(true);
+        const charQuery = `/api/gflow/characters?projectId=${encodeURIComponent(pid)}${
+          syncThumbnails ? '&syncThumbnails=1' : ''
+        }`;
         const [charRes, voiceRes] = await Promise.all([
-          fetch(`/api/gflow/characters?projectId=${encodeURIComponent(pid)}`, {
+          fetch(charQuery, {
             cache: 'no-store',
           }),
           fetch('/api/gflow/characters?voices=1'),
@@ -251,6 +259,12 @@ export function StudioTopbar({
           const list = charJson.data.characters as GflowCharacter[];
           setCharacters(list);
           onCharactersChange(list);
+          if (openToast && syncThumbnails) {
+            const withThumb = list.filter((c) => Boolean(c.thumbnailUrl)).length;
+            toast.success(
+              `已刷新 ${list.length} 个角色（${withThumb} 个已同步缩略图）`
+            );
+          }
         } else if (openToast) {
           toast.error(charJson.message || '读取角色列表失败');
         }
@@ -275,10 +289,14 @@ export function StudioTopbar({
   }, [fetchProjects, fetchStatus]);
 
   useEffect(() => {
-    if (flowProjectId) {
-      void fetchCharacters(flowProjectId, false);
-    }
-  }, [flowProjectId, fetchCharacters]);
+    if (!flowProjectId) return;
+    const isSyncReq =
+      typeof refreshCharactersTrigger === 'object' &&
+      refreshCharactersTrigger !== null &&
+      refreshCharactersTrigger.seq > 0 &&
+      Boolean(refreshCharactersTrigger.syncThumbnails);
+    void fetchCharacters(flowProjectId, isSyncReq, isSyncReq);
+  }, [flowProjectId, fetchCharacters, refreshCharactersTrigger]);
 
   const bindProject = async (projectId: string | null, title: string | null) => {
     try {
@@ -971,7 +989,9 @@ export function StudioTopbar({
                     </span>
                     <button
                       type="button"
-                      onClick={() => void fetchCharacters(flowProjectId, true)}
+                      onClick={() =>
+                        void fetchCharacters(flowProjectId, true, true)
+                      }
                       className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
                     >
                       <RefreshCw
@@ -997,34 +1017,64 @@ export function StudioTopbar({
                           key={ch.entityId || ch.displayName}
                           className="flex items-center justify-between gap-2 rounded-md border border-slate-200/80 bg-white px-2.5 py-1.5"
                         >
-                          <div className="min-w-0">
-                            <div className="truncate text-xs font-medium text-slate-900">
-                              @{ch.displayName}
-                            </div>
-                            <div className="text-[10px] text-slate-500">
-                              {ch.voice ? `声线: ${ch.voice}` : '默认声线'}
-                              {ch.entityId ? ` · ID: ${ch.entityId.slice(0, 8)}` : ''}
+                          <div className="flex min-w-0 items-center gap-2">
+                            {ch.thumbnailUrl ? (
+                              <img
+                                src={getMediaDisplayUrl(ch.thumbnailUrl)}
+                                alt={ch.displayName}
+                                className="size-9 shrink-0 rounded-md border border-slate-200 bg-slate-100 object-cover object-top"
+                              />
+                            ) : (
+                              <span className="inline-flex size-9 shrink-0 items-center justify-center rounded-md border border-violet-200 bg-violet-50 text-violet-600">
+                                <Users className="size-4" aria-hidden="true" />
+                              </span>
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate text-xs font-medium text-slate-900">
+                                @{ch.displayName}
+                              </div>
+                              <div className="text-[10px] text-slate-500">
+                                {ch.voice ? `声线: ${ch.voice}` : '默认声线'}
+                                {ch.entityId ? ` · ID: ${ch.entityId.slice(0, 8)}` : ''}
+                              </div>
                             </div>
                           </div>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              void copyText(
-                                `@${ch.displayName}`,
-                                ch.entityId || ch.displayName
-                              )
-                            }
-                            className="h-6 shrink-0 gap-1 border-slate-200 px-2 text-[11px] text-slate-700 hover:bg-slate-50"
-                          >
-                            {copiedId === (ch.entityId || ch.displayName) ? (
-                              <Check className="size-3 text-emerald-600" aria-hidden="true" />
-                            ) : (
-                              <Copy className="size-3" aria-hidden="true" />
-                            )}
-                            复制
-                          </Button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {onAddCharacterToCanvas ? (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  onAddCharacterToCanvas(ch);
+                                  setIsCharsOpen(false);
+                                }}
+                                className="h-6 shrink-0 gap-1 border-violet-200 bg-violet-50 px-2 text-[11px] text-violet-700 hover:bg-violet-100"
+                              >
+                                <Plus className="size-3" aria-hidden="true" />
+                                上画布
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                void copyText(
+                                  `@${ch.displayName}`,
+                                  ch.entityId || ch.displayName
+                                )
+                              }
+                              className="h-6 shrink-0 gap-1 border-slate-200 px-2 text-[11px] text-slate-700 hover:bg-slate-50"
+                            >
+                              {copiedId === (ch.entityId || ch.displayName) ? (
+                                <Check className="size-3 text-emerald-600" aria-hidden="true" />
+                              ) : (
+                                <Copy className="size-3" aria-hidden="true" />
+                              )}
+                              复制
+                            </Button>
+                          </div>
                         </div>
                       ))}
                     </div>

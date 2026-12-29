@@ -36,8 +36,10 @@ import {
 import type { ProviderSettings } from '@/lib/types';
 import {
   buildCanvasNodeTaskDescriptor,
+  type CanvasCharacterTaskDescriptor,
   type CanvasMediaTaskDescriptor,
   type CanvasTextTaskDescriptor,
+  type ResolvedCanvasNodeInputs,
 } from '@/shared/lib/canvas/execution';
 import {
   getCanvasNodeById,
@@ -64,6 +66,7 @@ function buildInputSummary(
   inputs:
     | CanvasMediaTaskDescriptor['inputs']
     | CanvasTextTaskDescriptor['inputs']
+    | CanvasCharacterTaskDescriptor['inputs']
 ) {
   return {
     textInputs: inputs.textInputs.length,
@@ -72,6 +75,9 @@ function buildInputSummary(
     omniReferenceInputs: inputs.omniReferenceInputs.map((item) => item.url),
     videoInputs: inputs.videoInputs.map((item) => item.url),
     audioInputs: inputs.audioInputs.map((item) => item.url),
+    characterInputs: inputs.characterInputs.map(
+      (item) => item.entityId || item.characterName
+    ),
   };
 }
 
@@ -364,6 +370,48 @@ export function matchMentionedCharacters(
   return { referenceEntities, referenceEntityNames };
 }
 
+export function mergeCharacterEntityRefs({
+  connectedCharacters,
+  prompt,
+  projectCharacters,
+}: {
+  connectedCharacters: ResolvedCanvasNodeInputs['characterInputs'];
+  prompt: string;
+  projectCharacters: GflowCharacter[];
+}): { referenceEntities: string[]; referenceEntityNames: string[] } {
+  const referenceEntities: string[] = [];
+  const referenceEntityNames: string[] = [];
+  const seen = new Set<string>();
+
+  const pushRef = (entityId: string, displayName: string) => {
+    const id = entityId.trim();
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    referenceEntities.push(id);
+    referenceEntityNames.push(displayName.trim() || id);
+  };
+
+  for (const ch of connectedCharacters) {
+    if (ch.entityId?.trim()) {
+      pushRef(ch.entityId, ch.characterName || ch.entityId);
+      continue;
+    }
+    const name = ch.characterName.trim();
+    if (!name) continue;
+    const found = projectCharacters.find((p) => p.displayName.trim() === name);
+    if (found?.entityId) {
+      pushRef(found.entityId, found.displayName);
+    }
+  }
+
+  const mentioned = matchMentionedCharacters(prompt, projectCharacters);
+  mentioned.referenceEntities.forEach((id, idx) => {
+    pushRef(id, mentioned.referenceEntityNames[idx] || id);
+  });
+
+  return { referenceEntities, referenceEntityNames };
+}
+
 async function probeMediaDurationSec(filePath: string): Promise<number | null> {
   try {
     const { stdout } = await execFileAsync(
@@ -592,12 +640,24 @@ export async function executeLocalCanvasNode({
             model: descriptor.model,
             prompt: descriptor.prompt,
           }
-        : {
-            model: descriptor.publicModel,
-            prompt: descriptor.prompt,
-            options: descriptor.options,
-            scene: descriptor.scene,
-          },
+        : descriptor.kind === 'character'
+          ? {
+              model: descriptor.model,
+              characterMode: descriptor.characterMode,
+              characterName: descriptor.characterName,
+              entityId: descriptor.entityId,
+              prompt: descriptor.prompt,
+              bodyPrompt: descriptor.bodyPrompt || undefined,
+              voice: descriptor.voice || undefined,
+              personality: descriptor.personality || undefined,
+              avatarUrl: descriptor.avatarImage?.url || undefined,
+            }
+          : {
+              model: descriptor.publicModel,
+              prompt: descriptor.prompt,
+              options: descriptor.options,
+              scene: descriptor.scene,
+            },
     responsePayload: null,
     outputAsset: null,
     errorCode: null,
@@ -714,6 +774,166 @@ export async function executeLocalCanvasNode({
     };
   }
 
+  if (descriptor.kind === 'character') {
+    const projectId =
+      canvas.flowProjectId?.trim() ||
+      settings.gflowDefaultProjectId?.trim() ||
+      null;
+    if (!projectId) {
+      const message =
+        '请先在顶部栏为当前画布绑定 Google Flow 项目，再执行角色节点。';
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'missing_project',
+        errorMessage: message,
+        finishedAt: nowIso(),
+      });
+      await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: {
+          nodeId,
+          status: 'error',
+          errorMessage: message,
+          lastRunId: run.id,
+        },
+      });
+      throw new Error(message);
+    }
+
+    const client = new GflowClient(settings);
+    try {
+      let resolvedChar: GflowCharacter;
+      if (descriptor.characterMode === 'existing') {
+        const list = await client.listCharacters(projectId, {
+          useCache: false,
+          syncThumbnails: true,
+        });
+        const found = list.find(
+          (ch) =>
+            (descriptor.entityId && ch.entityId === descriptor.entityId) ||
+            (descriptor.characterName &&
+              ch.displayName.trim() === descriptor.characterName.trim())
+        );
+        if (!found) {
+          throw new Error(
+            '当前 Flow 项目中未找到该角色，请刷新角色库或切换到「新建角色」模式。'
+          );
+        }
+        resolvedChar = found;
+      } else {
+        const imagePath =
+          descriptor.avatarImage?.localPath ||
+          (descriptor.avatarImage?.url
+            ? resolveLocalMediaPathFromUrl(descriptor.avatarImage.url)
+            : null) ||
+          null;
+        try {
+          resolvedChar = await client.createCharacter({
+            projectId,
+            name: descriptor.characterName,
+            imagePath,
+            facePrompt: imagePath ? null : descriptor.prompt,
+            bodyPrompt: imagePath ? null : descriptor.bodyPrompt || null,
+            voice: descriptor.voice || null,
+            personality: descriptor.personality || null,
+          });
+        } catch (createErr) {
+          // Flow may have saved the entity before a slow browser cleanup/timeout.
+          const list = await client
+            .listCharacters(projectId, { useCache: false })
+            .catch(() => [] as GflowCharacter[]);
+          const recovered = list.find(
+            (ch) => ch.displayName.trim() === descriptor.characterName.trim()
+          );
+          if (!recovered) {
+            throw createErr;
+          }
+          resolvedChar = recovered;
+        }
+      }
+
+      const completedAt = nowIso();
+      const avatarMedia: CanvasNodeMedia | null =
+        nodeData.nodeType === 'character' &&
+        nodeData.avatar?.url &&
+        nodeData.avatar.source === 'uploaded'
+          ? nodeData.avatar
+          : resolvedChar.thumbnailUrl
+            ? createGeneratedMedia(resolvedChar.thumbnailUrl, 'image', {
+                localPath: resolvedChar.thumbnailLocalPath || null,
+              })
+            : nodeData.nodeType === 'character' && nodeData.avatar?.url
+              ? nodeData.avatar
+              : descriptor.avatarImage?.url
+                ? createGeneratedMedia(descriptor.avatarImage.url, 'image', {
+                    localPath: descriptor.avatarImage.localPath || null,
+                  })
+                : null;
+
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'success',
+        costCredits: 0,
+        finishedAt: completedAt,
+        responsePayload: {
+          character: resolvedChar,
+          projectId,
+          mode: descriptor.characterMode,
+        },
+      });
+
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'success',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: completedAt,
+        lastScene: 'character-create',
+        costCredits: 0,
+        characterMode: descriptor.characterMode,
+        characterName: resolvedChar.displayName,
+        entityId: resolvedChar.entityId,
+        flowProjectId: projectId,
+        thumbnailMediaId: resolvedChar.thumbnailMediaId,
+        avatar: avatarMedia,
+        voice: resolvedChar.voice || descriptor.voice,
+        personality: resolvedChar.personality || descriptor.personality,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'success', finishedAt: completedAt },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? canvas.revision,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'character_failed',
+        errorMessage: message,
+        finishedAt: nowIso(),
+      });
+      await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: {
+          nodeId,
+          status: 'error',
+          errorMessage: message,
+          lastRunId: run.id,
+        },
+      });
+      throw err;
+    }
+  }
+
   // Google Flow (gflow CLI & MCP) execution path
   if (descriptor.provider === 'gflow') {
     const client = new GflowClient(settings);
@@ -751,18 +971,29 @@ export async function executeLocalCanvasNode({
       throw err;
     }
 
-    // Auto-resolve `@Character` mentions against the bound Flow project (best-effort, cached).
+    // Auto-resolve connected character nodes & `@Character` mentions against the bound Flow project.
     if (
       (payload.kind === 'image' || payload.kind === 'video') &&
-      payload.req.projectId &&
-      payload.req.prompt.includes('@') &&
+      (descriptor.inputs.characterInputs.length > 0 ||
+        (payload.req.projectId && payload.req.prompt.includes('@'))) &&
       !(payload.kind === 'video' && payload.req.mode === 'assemble')
     ) {
       try {
-        const chars = await client.listCharacters(payload.req.projectId, {
-          useCache: true,
+        const needsProjectLookup =
+          Boolean(payload.req.projectId) &&
+          (payload.req.prompt.includes('@') ||
+            descriptor.inputs.characterInputs.some((c) => !c.entityId));
+        const chars =
+          needsProjectLookup && payload.req.projectId
+            ? await client.listCharacters(payload.req.projectId, {
+                useCache: true,
+              })
+            : [];
+        const matched = mergeCharacterEntityRefs({
+          connectedCharacters: descriptor.inputs.characterInputs,
+          prompt: payload.req.prompt,
+          projectCharacters: chars,
         });
-        const matched = matchMentionedCharacters(payload.req.prompt, chars);
         if (matched.referenceEntities.length > 0) {
           if (payload.kind === 'image') {
             payload.req.referenceEntities = matched.referenceEntities;
@@ -1180,14 +1411,26 @@ export async function queryLocalCanvasNodeRun({
             });
             if (
               retryPayload.kind === 'image' &&
-              retryPayload.req.projectId &&
-              retryPayload.req.prompt.includes('@')
+              (descriptor.inputs.characterInputs.length > 0 ||
+                (retryPayload.req.projectId &&
+                  retryPayload.req.prompt.includes('@')))
             ) {
               try {
-                const chars = await client.listCharacters(retryPayload.req.projectId, {
-                  useCache: true,
+                const needsLookup =
+                  Boolean(retryPayload.req.projectId) &&
+                  (retryPayload.req.prompt.includes('@') ||
+                    descriptor.inputs.characterInputs.some((c) => !c.entityId));
+                const chars =
+                  needsLookup && retryPayload.req.projectId
+                    ? await client.listCharacters(retryPayload.req.projectId, {
+                        useCache: true,
+                      })
+                    : [];
+                const matched = mergeCharacterEntityRefs({
+                  connectedCharacters: descriptor.inputs.characterInputs,
+                  prompt: retryPayload.req.prompt,
+                  projectCharacters: chars,
                 });
-                const matched = matchMentionedCharacters(retryPayload.req.prompt, chars);
                 if (matched.referenceEntities.length > 0) {
                   retryPayload.req.referenceEntities = matched.referenceEntities;
                   retryPayload.req.referenceEntityNames = matched.referenceEntityNames;

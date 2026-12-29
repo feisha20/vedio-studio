@@ -2,7 +2,7 @@ export const CANVAS_LOCALES = ['en', 'zh'] as const;
 
 export type CanvasLocale = (typeof CANVAS_LOCALES)[number];
 
-type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video';
+type CanvasNodeType = 'text' | 'note' | 'character' | 'image' | 'audio' | 'video';
 
 export const DEFAULT_NODE_COPY: Record<
   CanvasLocale,
@@ -27,6 +27,10 @@ export const DEFAULT_NODE_COPY: Record<
     note: {
       title: 'Note Node',
       subtitle: 'For explanations and rich notes.',
+    },
+    character: {
+      title: 'Character Node',
+      subtitle: 'Create or reference a Google Flow @Character entity.',
     },
     image: {
       title: 'Image Node',
@@ -53,6 +57,10 @@ export const DEFAULT_NODE_COPY: Record<
     note: {
       title: '分镜笔记',
       subtitle: '用于解释说明和富文本备注。',
+    },
+    character: {
+      title: '角色节点',
+      subtitle: '创建或引用 Google Flow @角色实体，连线到下游自动保持人物一致。',
     },
     image: {
       title: '图片节点',

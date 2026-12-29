@@ -42,6 +42,16 @@ export const NODE_TYPE_META: Record<CanvasNodeType, NodeTypeVisualMeta> = {
     badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
     accentDot: 'bg-slate-500',
   },
+  character: {
+    type: 'character',
+    label: '角色节点',
+    shortLabel: '角色',
+    description: '创建或引用 Flow @角色实体',
+    iconBg: 'bg-violet-50 border border-violet-200',
+    iconColor: 'text-violet-700',
+    badgeClass: 'bg-violet-50 text-violet-800 border-violet-200',
+    accentDot: 'bg-violet-500',
+  },
   image: {
     type: 'image',
     label: '图片节点',
@@ -148,6 +158,17 @@ export function getNodeFooterSummary(data: CanvasNodeData): string {
   if (data.nodeType === 'text') {
     return data.model ? getCompactModelName(data.model) : '文本';
   }
+  if (data.nodeType === 'character') {
+    if (data.entityId) {
+      return [
+        `@${data.characterName || '角色'}`,
+        data.voice || '已入库 Flow',
+      ]
+        .filter(Boolean)
+        .join(' · ');
+    }
+    return `${data.characterName ? `@${data.characterName} · ` : ''}待入库 Flow`;
+  }
   if (data.nodeType === 'image') {
     const img = data as CanvasImageNodeData;
     if (img.inputMode === 'upload') return '本地上传图片';
@@ -229,6 +250,7 @@ export function computeUpstreamInputBadges(
   let vidIdx = 0;
   let audIdx = 0;
   let txtIdx = 0;
+  let charIdx = 0;
   const result: UpstreamInputBadge[] = [];
 
   for (const edge of incoming) {
@@ -238,9 +260,23 @@ export function computeUpstreamInputBadges(
     let roleLabel = '输入';
     let hasMedia = false;
 
-    if (srcData.nodeType === 'note' || srcData.nodeType === 'text') {
+    if (srcData.nodeType === 'character') {
+      charIdx += 1;
+      const charDisplay = srcData.characterName
+        ? `@${srcData.characterName}`
+        : `角色 #${charIdx}`;
+      const normalizedTitle = srcData.title.trim();
+      roleLabel =
+        normalizedTitle === charDisplay ? '角色' : charDisplay;
+      hasMedia = Boolean(srcData.entityId);
+    } else if (srcData.nodeType === 'note' || srcData.nodeType === 'text') {
       txtIdx += 1;
-      roleLabel = txtIdx === 1 ? '文本上下文' : `文本 #${txtIdx}`;
+      roleLabel =
+        targetData.nodeType === 'character'
+          ? '人设描述'
+          : txtIdx === 1
+            ? '文本上下文'
+            : `文本 #${txtIdx}`;
       hasMedia = Boolean(
         srcData.nodeType === 'note'
           ? noteHtmlToText(srcData.noteHtml)
@@ -249,7 +285,9 @@ export function computeUpstreamInputBadges(
     } else if (srcData.nodeType === 'image') {
       imgIdx += 1;
       hasMedia = Boolean(srcData.image?.url);
-      if (targetData.nodeType === 'video') {
+      if (targetData.nodeType === 'character') {
+        roleLabel = '定妆照';
+      } else if (targetData.nodeType === 'video') {
         if (targetData.referenceMode === 'first_last_frames') {
           roleLabel = imgIdx === 1 ? '首帧' : imgIdx === 2 ? '尾帧' : `参考图 #${imgIdx}`;
         } else if (targetData.referenceMode === 'first_frame' && imgIdx === 1) {

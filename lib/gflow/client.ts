@@ -1,4 +1,9 @@
 import {
+  cacheCharacterThumbnailFromFile,
+  enrichCharactersWithCachedThumbnails,
+  syncProjectCharacterThumbnails,
+} from '@/lib/gflow/character-thumbnails';
+import {
   cancelCliJob,
   cliAuthStatus,
   cliCreateCharacter,
@@ -278,13 +283,30 @@ export class GflowClient {
 
   async listCharacters(
     projectId: string,
-    options?: { useCache?: boolean }
+    options?: { useCache?: boolean; syncThumbnails?: boolean }
   ): Promise<GflowCharacter[]> {
     const cache = getCharacterCache();
-    if (options?.useCache) {
+    if (options?.useCache && !options?.syncThumbnails) {
       const cached = cache.get(projectId);
       if (cached && Date.now() < cached.expiresAt) {
-        return cached.characters;
+        return enrichCharactersWithCachedThumbnails(
+          projectId,
+          cached.characters
+        );
+      }
+    }
+
+    if (options?.syncThumbnails) {
+      const synced = await syncProjectCharacterThumbnails(
+        this.config,
+        projectId
+      );
+      if (synced.synced) {
+        cache.set(projectId, {
+          characters: synced.characters,
+          expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
+        });
+        return synced.characters;
       }
     }
 
@@ -329,11 +351,12 @@ export class GflowClient {
       characters = await cliListCharacters(this.config, projectId);
     }
 
+    const enriched = enrichCharactersWithCachedThumbnails(projectId, characters);
     cache.set(projectId, {
-      characters,
+      characters: enriched,
       expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
     });
-    return characters;
+    return enriched;
   }
 
   async createCharacter(params: {
@@ -347,6 +370,7 @@ export class GflowClient {
   }): Promise<GflowCharacter> {
     const transport = await this.resolveTransport();
     let created: GflowCharacter;
+    let returnedImagePath: string | null = null;
     if (transport === 'mcp') {
       const res = await this.mcp.callTool<Record<string, unknown>>(
         'gflow_character_create',
@@ -368,6 +392,13 @@ export class GflowClient {
         res.data.status === 'error'
       ) {
         throw new Error(parseMcpError(res.data, res.rawText));
+      }
+      if (
+        Array.isArray(res.data.image_paths) &&
+        typeof res.data.image_paths[0] === 'string' &&
+        res.data.image_paths[0].trim()
+      ) {
+        returnedImagePath = res.data.image_paths[0].trim();
       }
       const ch =
         res.data.character && typeof res.data.character === 'object'
@@ -391,6 +422,33 @@ export class GflowClient {
       };
     } else {
       created = await cliCreateCharacter(this.config, params);
+    }
+
+    const candidateThumbPath = params.imagePath || returnedImagePath;
+    if (created.entityId && candidateThumbPath) {
+      const cached = await cacheCharacterThumbnailFromFile(
+        params.projectId,
+        created.entityId,
+        candidateThumbPath
+      ).catch(() => null);
+      if (cached) {
+        created.thumbnailUrl = cached.url;
+        created.thumbnailLocalPath = cached.localPath;
+      }
+    }
+
+    if (created.entityId && !created.thumbnailUrl) {
+      const synced = await syncProjectCharacterThumbnails(
+        this.config,
+        params.projectId
+      ).catch(() => null);
+      const matched = synced?.characters.find(
+        (c) => c.entityId === created.entityId
+      );
+      if (matched?.thumbnailUrl) {
+        created.thumbnailUrl = matched.thumbnailUrl;
+        created.thumbnailLocalPath = matched.thumbnailLocalPath || null;
+      }
     }
 
     invalidateGflowCharacterCache(params.projectId);

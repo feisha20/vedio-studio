@@ -38,6 +38,7 @@ function isCanvasNodeType(value: unknown): value is CanvasNodeType {
   return (
     value === 'text' ||
     value === 'note' ||
+    value === 'character' ||
     value === 'image' ||
     value === 'video' ||
     value === 'audio'

@@ -36,6 +36,7 @@ import {
   Minus,
   Plus,
   StickyNote,
+  UserRound,
   Video,
   X,
 } from 'lucide-react';
@@ -125,6 +126,7 @@ function StudioEdge({
 const NODE_TYPES = {
   note: StudioNodeCard,
   text: StudioNodeCard,
+  character: StudioNodeCard,
   image: StudioNodeCard,
   video: StudioNodeCard,
   audio: StudioNodeCard,
@@ -137,6 +139,7 @@ const EDGE_TYPES = {
 const RAIL_NODE_TYPES: CanvasNodeType[] = [
   'note',
   'text',
+  'character',
   'image',
   'video',
   'audio',
@@ -148,6 +151,8 @@ function RailIcon({ type }: { type: CanvasNodeType }) {
       return <StickyNote className="size-4" aria-hidden="true" />;
     case 'text':
       return <FileText className="size-4" aria-hidden="true" />;
+    case 'character':
+      return <UserRound className="size-4" aria-hidden="true" />;
     case 'image':
       return <ImageIcon className="size-4" aria-hidden="true" />;
     case 'video':
@@ -179,6 +184,10 @@ function StudioWorkspaceInner({
     initialCanvas.flowProjectTitle || null
   );
   const [characters, setCharacters] = useState<GflowCharacter[]>([]);
+  const [charRefreshReq, setCharRefreshReq] = useState<{
+    seq: number;
+    syncThumbnails?: boolean;
+  }>({ seq: 0 });
   const [agyModels, setAgyModels] = useState<AgyModelInfo[]>([]);
   const [agyAvailable, setAgyAvailable] = useState(false);
   const [agyDefaultModel, setAgyDefaultModel] = useState(
@@ -416,6 +425,9 @@ function StudioWorkspaceInner({
                 return next;
               });
               if (run.status === 'success') {
+                if (run.nodeType === 'character') {
+                  setCharRefreshReq((r) => ({ seq: r.seq + 1 }));
+                }
                 toast.success('节点执行完成');
               } else if (run.status === 'failed') {
                 toast.error(run.errorMessage || '节点执行失败');
@@ -508,6 +520,9 @@ function StudioWorkspaceInner({
             return next;
           });
           if (run?.status === 'success') {
+            if (target.type === 'character') {
+              setCharRefreshReq((r) => ({ seq: r.seq + 1 }));
+            }
             toast.success('节点执行完成');
           }
         }
@@ -621,6 +636,92 @@ function StudioWorkspaceInner({
     },
     [pushHistory, scheduleSave, screenToFlowPosition]
   );
+
+  const handleAddCharacterToCanvas = useCallback(
+    (ch: GflowCharacter) => {
+      pushHistory();
+      const center = screenToFlowPosition({
+        x: window.innerWidth * 0.45,
+        y: window.innerHeight * 0.45,
+      });
+      const offset = (rawNodesRef.current.length % 5) * 24;
+      const newId = `character-${Date.now().toString(36)}-${Math.random()
+        .toString(36)
+        .slice(2, 5)}`;
+      const defaults = createDefaultCanvasNodeData('character', 'zh');
+      const newNode: SerializedCanvasNode = {
+        id: newId,
+        type: 'character',
+        position: {
+          x: Math.round(center.x - 136 + offset),
+          y: Math.round(center.y - 90 + offset),
+        },
+        data: {
+          ...defaults,
+          title: `@${ch.displayName}`,
+          characterMode: 'existing',
+          characterName: ch.displayName,
+          entityId: ch.entityId,
+          flowProjectId,
+          thumbnailMediaId: ch.thumbnailMediaId,
+          avatar: ch.thumbnailUrl
+            ? {
+                url: ch.thumbnailUrl,
+                source: 'generated',
+                localPath: ch.thumbnailLocalPath || null,
+              }
+            : null,
+          voice: ch.voice || '',
+          personality: ch.personality || '',
+          status: 'success',
+        },
+      };
+      setRawNodes((prev) => [...prev, newNode]);
+      setSelectedNodeId(newId);
+      setInspectorOpen(true);
+      scheduleSave();
+      toast.success(`已将角色 @${ch.displayName} 添加到画布`);
+    },
+    [flowProjectId, pushHistory, scheduleSave, screenToFlowPosition]
+  );
+
+  // Backfill character node avatars automatically once project thumbnails arrive.
+  useEffect(() => {
+    if (characters.length === 0) return;
+    const byId = new Map<string, GflowCharacter>();
+    for (const ch of characters) {
+      if (ch.entityId && ch.thumbnailUrl) {
+        byId.set(ch.entityId, ch);
+      }
+    }
+    if (byId.size === 0) return;
+    let changed = false;
+    setRawNodes((prev) =>
+      prev.map((node) => {
+        if (node.type !== 'character') return node;
+        const normalized = normalizeCanvasNodeData('character', node.data);
+        if (normalized.nodeType !== 'character') return node;
+        if (normalized.avatar?.url || !normalized.entityId) return node;
+        const match = byId.get(normalized.entityId);
+        if (!match?.thumbnailUrl) return node;
+        changed = true;
+        return {
+          ...node,
+          data: {
+            ...normalized,
+            avatar: {
+              url: match.thumbnailUrl,
+              source: 'generated',
+              localPath: match.thumbnailLocalPath || null,
+            },
+          },
+        };
+      })
+    );
+    if (changed) {
+      scheduleSave();
+    }
+  }, [characters, scheduleSave]);
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
@@ -892,6 +993,7 @@ function StudioWorkspaceInner({
     const counts: Record<CanvasNodeType, number> = {
       note: 0,
       text: 0,
+      character: 0,
       image: 0,
       video: 0,
       audio: 0,
@@ -933,6 +1035,8 @@ function StudioWorkspaceInner({
           setFlowProjectTitle(title);
         }}
         onCharactersChange={setCharacters}
+        onAddCharacterToCanvas={handleAddCharacterToCanvas}
+        refreshCharactersTrigger={charRefreshReq}
         onSettingsSaved={() => void fetchAgyModels(true)}
       />
 
@@ -1029,6 +1133,8 @@ function StudioWorkspaceInner({
                   switch (node.type) {
                     case 'note':
                       return '#f59e0b';
+                    case 'character':
+                      return '#8b5cf6';
                     case 'image':
                       return '#10b981';
                     case 'video':
@@ -1113,7 +1219,14 @@ function StudioWorkspaceInner({
             agyLoading={agyLoading}
             onRefreshAgyModels={() => void fetchAgyModels(true)}
             nodeCounts={nodeCounts}
+            flowProjectId={flowProjectId}
             flowProjectTitle={flowProjectTitle}
+            onRefreshCharacters={(syncThumbnails) =>
+              setCharRefreshReq((r) => ({
+                seq: r.seq + 1,
+                syncThumbnails: Boolean(syncThumbnails),
+              }))
+            }
             isExecuting={Boolean(
               selectedNodeId && executingNodeIds[selectedNodeId]
             )}

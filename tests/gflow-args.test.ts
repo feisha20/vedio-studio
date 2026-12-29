@@ -1,5 +1,12 @@
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
+import {
+  enrichCharactersWithCachedThumbnails,
+  findCachedCharacterThumbnail,
+} from '../lib/gflow/character-thumbnails';
 
 import {
   buildImageGenerateArgs,
@@ -11,7 +18,20 @@ import {
   parseLastJsonObject,
   parseMediaOutputFromCliJson,
 } from '../lib/gflow/cli-client';
-import { matchMentionedCharacters } from '../shared/services/canvas/local-canvas-runner';
+import {
+  buildCanvasNodeTaskDescriptor,
+  resolveCanvasNodeInputs,
+} from '../shared/lib/canvas/execution';
+import {
+  applyCanvasNodePatchToData,
+  createDefaultCanvasNodeData,
+  normalizeCanvasNodeData,
+  type SerializedCanvasGraph,
+} from '../shared/lib/canvas/types';
+import {
+  matchMentionedCharacters,
+  mergeCharacterEntityRefs,
+} from '../shared/services/canvas/local-canvas-runner';
 
 test('buildImageGenerateArgs handles nano3 resolution, refs, and entities', () => {
   const args = buildImageGenerateArgs(
@@ -222,4 +242,192 @@ test('matchMentionedCharacters resolves @Name tokens uniquely and ignores unmatc
     referenceEntities: ['ent-zgl', 'ent-zy'],
     referenceEntityNames: ['诸葛亮', '周瑜'],
   });
+});
+
+test('character node normalizes, patches, resolves upstream/downstream inputs, and merges entity refs', () => {
+  const defaults = createDefaultCanvasNodeData('character', 'zh');
+  assert.equal(defaults.nodeType, 'character');
+  assert.equal(defaults.characterMode, 'create');
+
+  const normalized = normalizeCanvasNodeData('character', {
+    title: '@诸葛亮',
+    characterMode: 'existing',
+    characterName: '诸葛亮',
+    entityId: 'ent-zgl',
+    prompt: '素白八卦道袍，手持白羽扇',
+  });
+  assert.equal(normalized.nodeType, 'character');
+  const patched = applyCanvasNodePatchToData(normalized, {
+    status: 'success',
+    voice: 'Puck',
+    thumbnailMediaId: 'thumb-1',
+  });
+  assert.equal(patched.nodeType, 'character');
+  assert.equal(patched.voice, 'Puck');
+  assert.equal(patched.thumbnailMediaId, 'thumb-1');
+
+  const graph: SerializedCanvasGraph = {
+    version: 1,
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [
+      {
+        id: 'txt-bio',
+        type: 'text',
+        position: { x: 0, y: 0 },
+        data: { title: '人设', plainText: '2.5头身Q版国风军师' },
+      },
+      {
+        id: 'img-avatar',
+        type: 'image',
+        position: { x: 0, y: 120 },
+        data: {
+          title: '定妆照',
+          image: { url: '/api/media/local/a.png', source: 'uploaded', localPath: '/tmp/a.png' },
+        },
+      },
+      {
+        id: 'char-1',
+        type: 'character',
+        position: { x: 300, y: 0 },
+        data: {
+          title: '@诸葛亮',
+          characterMode: 'create',
+          characterName: '诸葛亮',
+          entityId: 'ent-zgl',
+          prompt: '素白八卦道袍',
+        },
+      },
+      {
+        id: 'char-unlinked',
+        type: 'character',
+        position: { x: 300, y: 160 },
+        data: {
+          title: '@周瑜',
+          characterMode: 'existing',
+          characterName: '周瑜',
+          prompt: '绯红战甲',
+        },
+      },
+      {
+        id: 'img-s1',
+        type: 'image',
+        position: { x: 640, y: 0 },
+        data: { title: '分镜1', prompt: '军帐议事，画面中无文字' },
+      },
+      {
+        id: 'txt-script',
+        type: 'text',
+        position: { x: 640, y: 160 },
+        data: { title: '分镜文案', prompt: '写出开场台词' },
+      },
+      {
+        id: 'vid-bad',
+        type: 'video',
+        position: { x: 0, y: 260 },
+        data: {
+          title: '源视频',
+          video: { url: '/api/media/local/v.mp4', source: 'uploaded' },
+        },
+      },
+    ],
+    edges: [
+      { id: 'e1', source: 'txt-bio', target: 'char-1' },
+      { id: 'e2', source: 'img-avatar', target: 'char-1' },
+      { id: 'e3', source: 'char-1', target: 'img-s1' },
+      { id: 'e4', source: 'char-unlinked', target: 'img-s1' },
+      { id: 'e5', source: 'char-1', target: 'txt-script' },
+      { id: 'e6', source: 'vid-bad', target: 'char-unlinked' },
+    ],
+  };
+
+  // Upstream text + image -> character create descriptor
+  const charDesc = buildCanvasNodeTaskDescriptor(graph, 'char-1');
+  assert.ok('kind' in charDesc && charDesc.kind === 'character');
+  assert.equal(charDesc.characterName, '诸葛亮');
+  assert.equal(charDesc.avatarImage?.url, '/api/media/local/a.png');
+  assert.match(charDesc.prompt, /2\.5头身Q版国风军师/);
+
+  // Video -> character is rejected
+  const badDesc = buildCanvasNodeTaskDescriptor(graph, 'char-unlinked');
+  assert.ok('ok' in badDesc && badDesc.ok === false && badDesc.code === 'unsupported_input_type');
+
+  // Character -> image populates characterInputs WITHOUT polluting textInputs
+  const imgInputs = resolveCanvasNodeInputs(graph, 'img-s1');
+  assert.equal(imgInputs.characterInputs.length, 2);
+  assert.equal(imgInputs.textInputs.length, 0);
+
+  // Character -> text injects readable summary into textInputs
+  const txtInputs = resolveCanvasNodeInputs(graph, 'txt-script');
+  assert.equal(txtInputs.textInputs.length, 1);
+  assert.match(txtInputs.textInputs[0].text, /@诸葛亮/);
+
+  // Merge connected characters + @mentions with deduplication
+  const merged = mergeCharacterEntityRefs({
+    connectedCharacters: imgInputs.characterInputs,
+    prompt: '远景 @诸葛亮 与 @曹操 对望',
+    projectCharacters: [
+      {
+        entityId: 'ent-zgl',
+        displayName: '诸葛亮',
+        voice: null,
+        personality: null,
+        thumbnailMediaId: null,
+        workflowIds: [],
+      },
+      {
+        entityId: 'ent-zy',
+        displayName: '周瑜',
+        voice: null,
+        personality: null,
+        thumbnailMediaId: null,
+        workflowIds: [],
+      },
+      {
+        entityId: 'ent-cc',
+        displayName: '曹操',
+        voice: null,
+        personality: null,
+        thumbnailMediaId: null,
+        workflowIds: [],
+      },
+    ],
+  });
+  assert.deepEqual(merged, {
+    referenceEntities: ['ent-zgl', 'ent-zy', 'ent-cc'],
+    referenceEntityNames: ['诸葛亮', '周瑜', '曹操'],
+  });
+});
+
+test('character thumbnail cache lookup enriches characters safely', () => {
+  const projId = '_unit_test_char_thumb_proj';
+  const entityId = 'ent-test-001';
+  const dir = path.resolve(process.cwd(), 'data', 'media', 'characters', projId);
+  const filePath = path.join(dir, `${entityId}.jpg`);
+
+  try {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(filePath, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]));
+    assert.ok(existsSync(filePath));
+
+    const found = findCachedCharacterThumbnail(projId, entityId);
+    assert.ok(found);
+    assert.equal(found.url, `/api/media/local/characters/${projId}/${entityId}.jpg`);
+
+    const enriched = enrichCharactersWithCachedThumbnails(projId, [
+      {
+        entityId,
+        displayName: '测试角色',
+        voice: null,
+        personality: null,
+        thumbnailMediaId: null,
+        workflowIds: [],
+      },
+    ]);
+    assert.equal(
+      enriched[0].thumbnailUrl,
+      `/api/media/local/characters/${projId}/${entityId}.jpg`
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

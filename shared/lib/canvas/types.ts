@@ -8,7 +8,13 @@ import {
   normalizeCanvasVideoSettingsForModel,
 } from '@/shared/lib/canvas/model-options';
 
-export type CanvasNodeType = 'text' | 'note' | 'image' | 'video' | 'audio';
+export type CanvasNodeType =
+  | 'text'
+  | 'note'
+  | 'character'
+  | 'image'
+  | 'video'
+  | 'audio';
 export type CanvasNodeStatus =
   | 'idle'
   | 'queued'
@@ -23,7 +29,12 @@ export type CanvasRunStatus =
   | 'failed'
   | 'canceled';
 export type CanvasTextScene = 'text-to-text' | 'image-to-text';
-export type CanvasExecutionScene = AICreditScene | CanvasTextScene;
+export type CanvasCharacterScene = 'character-create';
+export type CanvasCharacterInputMode = 'existing' | 'create';
+export type CanvasExecutionScene =
+  | AICreditScene
+  | CanvasTextScene
+  | CanvasCharacterScene;
 export type CanvasMediaSource = 'generated' | 'uploaded';
 export type CanvasMediaInputMode = 'generate' | 'upload';
 export type CanvasImageSceneMode = 'auto' | 'text-to-image' | 'image-to-image';
@@ -39,6 +50,7 @@ export type CanvasVideoReferenceMode =
 export const DEFAULT_CANVAS_NODE_MODEL: Record<CanvasNodeType, string> = {
   text: 'gemini-4-hydrogen-medium',
   note: '',
+  character: 'gflow-character',
   image: 'gflow-nano-banana-3',
   video: 'gflow-omni-1.2-flash',
   audio: 'gflow-edge-tts',
@@ -87,6 +99,19 @@ export interface CanvasNoteNodeData extends CanvasNodeBaseData {
   noteHtml: string;
 }
 
+export interface CanvasCharacterNodeData extends CanvasNodeBaseData {
+  nodeType: 'character';
+  characterMode: CanvasCharacterInputMode;
+  characterName: string;
+  entityId: string | null;
+  flowProjectId: string | null;
+  thumbnailMediaId: string | null;
+  avatar: CanvasNodeMedia | null;
+  bodyPrompt: string;
+  voice: string;
+  personality: string;
+}
+
 export interface CanvasImageNodeData extends CanvasNodeBaseData {
   nodeType: 'image';
   image: CanvasNodeMedia | null;
@@ -130,6 +155,7 @@ export interface CanvasAudioNodeData extends CanvasNodeBaseData {
 export type CanvasNodeData =
   | CanvasTextNodeData
   | CanvasNoteNodeData
+  | CanvasCharacterNodeData
   | CanvasImageNodeData
   | CanvasVideoNodeData
   | CanvasAudioNodeData;
@@ -227,6 +253,15 @@ export interface CanvasNodePatch {
   costCredits?: number | null;
   plainText?: string;
   noteHtml?: string;
+  characterMode?: CanvasCharacterInputMode;
+  characterName?: string;
+  entityId?: string | null;
+  flowProjectId?: string | null;
+  thumbnailMediaId?: string | null;
+  avatar?: CanvasNodeMedia | null;
+  bodyPrompt?: string;
+  voice?: string;
+  personality?: string;
   image?: CanvasNodeMedia | null;
   imageOutputs?: CanvasNodeMedia[];
   selectedImageIndex?: number;
@@ -465,6 +500,31 @@ export function createDefaultCanvasNodeData(
     };
   }
 
+  if (nodeType === 'character') {
+    return {
+      title: defaults.title,
+      subtitle: defaults.subtitle,
+      nodeType,
+      prompt: '',
+      model: DEFAULT_CANVAS_NODE_MODEL.character,
+      status: 'idle',
+      errorMessage: null,
+      lastRunId: null,
+      lastCompletedAt: null,
+      lastScene: null,
+      costCredits: null,
+      characterMode: 'create',
+      characterName: '',
+      entityId: null,
+      flowProjectId: null,
+      thumbnailMediaId: null,
+      avatar: null,
+      bodyPrompt: '',
+      voice: '',
+      personality: '',
+    };
+  }
+
   if (nodeType === 'image') {
     return {
       title: defaults.title,
@@ -600,6 +660,22 @@ export function normalizeCanvasNodeData(
     };
   }
 
+  if (nodeType === 'character') {
+    return {
+      ...base,
+      nodeType,
+      characterMode: record.characterMode === 'existing' ? 'existing' : 'create',
+      characterName: normalizeCanvasText(record.characterName),
+      entityId: normalizeCanvasNullableText(record.entityId),
+      flowProjectId: normalizeCanvasNullableText(record.flowProjectId),
+      thumbnailMediaId: normalizeCanvasNullableText(record.thumbnailMediaId),
+      avatar: normalizeCanvasMedia(record.avatar),
+      bodyPrompt: normalizeCanvasText(record.bodyPrompt),
+      voice: normalizeCanvasText(record.voice),
+      personality: normalizeCanvasText(record.personality),
+    };
+  }
+
   if (nodeType === 'image') {
     const imageOutputs = normalizeCanvasMediaArray(record.imageOutputs);
     const normalizedImage = normalizeCanvasMedia(record.image);
@@ -732,6 +808,36 @@ export function applyCanvasNodePatchToData(
     };
   }
 
+  if (data.nodeType === 'character') {
+    return {
+      ...nextBase,
+      nodeType: data.nodeType,
+      characterMode:
+        patch.characterMode === undefined
+          ? data.characterMode
+          : patch.characterMode,
+      characterName:
+        patch.characterName === undefined
+          ? data.characterName
+          : patch.characterName,
+      entityId: patch.entityId === undefined ? data.entityId : patch.entityId,
+      flowProjectId:
+        patch.flowProjectId === undefined
+          ? data.flowProjectId
+          : patch.flowProjectId,
+      thumbnailMediaId:
+        patch.thumbnailMediaId === undefined
+          ? data.thumbnailMediaId
+          : patch.thumbnailMediaId,
+      avatar: patch.avatar === undefined ? data.avatar : patch.avatar,
+      bodyPrompt:
+        patch.bodyPrompt === undefined ? data.bodyPrompt : patch.bodyPrompt,
+      voice: patch.voice === undefined ? data.voice : patch.voice,
+      personality:
+        patch.personality === undefined ? data.personality : patch.personality,
+    };
+  }
+
   if (data.nodeType === 'image') {
     const nextImageOutputs =
       patch.imageOutputs === undefined
@@ -858,6 +964,22 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
     };
   }
 
+  if (data.nodeType === 'character') {
+    return {
+      ...nextBase,
+      nodeType: data.nodeType,
+      characterMode: data.characterMode,
+      characterName: data.characterName,
+      entityId: data.entityId,
+      flowProjectId: data.flowProjectId,
+      thumbnailMediaId: data.thumbnailMediaId,
+      avatar: data.avatar,
+      bodyPrompt: data.bodyPrompt,
+      voice: data.voice,
+      personality: data.personality,
+    };
+  }
+
   if (data.nodeType === 'image') {
     return {
       ...nextBase,
@@ -905,6 +1027,7 @@ function isCanvasNodeType(value: unknown): value is CanvasNodeType {
   return (
     value === 'text' ||
     value === 'note' ||
+    value === 'character' ||
     value === 'image' ||
     value === 'video' ||
     value === 'audio'

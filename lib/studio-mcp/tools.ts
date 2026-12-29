@@ -196,14 +196,19 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
   {
     name: 'studio_upsert_node',
     description:
-      'Create or update a node (note/text/image/video/audio) on a canvas. Supports importing a local media file path.',
+      'Create or update a node (note/text/character/image/video/audio) on a canvas. Supports importing a local media file path (or avatar for character nodes).',
     inputSchema: {
       canvasId: z.string().min(1),
       nodeId: z.string().optional(),
-      nodeType: z.enum(['note', 'text', 'image', 'video', 'audio']),
+      nodeType: z.enum(['note', 'text', 'character', 'image', 'video', 'audio']),
       title: z.string().optional(),
       prompt: z.string().optional(),
       noteText: z.string().optional(),
+      characterName: z.string().optional(),
+      characterMode: z.enum(['existing', 'create']).optional(),
+      entityId: z.string().optional(),
+      bodyPrompt: z.string().optional(),
+      personality: z.string().optional(),
       model: z.string().optional(),
       positionX: z.number().optional(),
       positionY: z.number().optional(),
@@ -230,10 +235,18 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
       properties: {
         canvasId: { type: 'string' },
         nodeId: { type: 'string' },
-        nodeType: { type: 'string', enum: ['note', 'text', 'image', 'video', 'audio'] },
+        nodeType: {
+          type: 'string',
+          enum: ['note', 'text', 'character', 'image', 'video', 'audio'],
+        },
         title: { type: 'string' },
         prompt: { type: 'string' },
         noteText: { type: 'string' },
+        characterName: { type: 'string' },
+        characterMode: { type: 'string', enum: ['existing', 'create'] },
+        entityId: { type: 'string' },
+        bodyPrompt: { type: 'string' },
+        personality: { type: 'string' },
         model: { type: 'string' },
         positionX: { type: 'number' },
         positionY: { type: 'number' },
@@ -323,12 +336,34 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
           baseData.maxCredits = args.maxCredits;
         }
       }
+      if (nodeType === 'character') {
+        if (typeof args.characterName === 'string') {
+          baseData.characterName = args.characterName;
+        }
+        if (args.characterMode === 'existing' || args.characterMode === 'create') {
+          baseData.characterMode = args.characterMode;
+        }
+        if (typeof args.entityId === 'string') {
+          baseData.entityId = args.entityId;
+        }
+        if (typeof args.bodyPrompt === 'string') {
+          baseData.bodyPrompt = args.bodyPrompt;
+        }
+        if (typeof args.personality === 'string') {
+          baseData.personality = args.personality;
+        }
+        if (typeof args.voice === 'string') {
+          baseData.voice = args.voice;
+        }
+      }
       if (nodeType === 'audio' && typeof args.voice === 'string') {
         baseData.voice = args.voice;
       }
 
       if (importedMedia) {
-        if (nodeType === 'image') {
+        if (nodeType === 'character') {
+          baseData.avatar = importedMedia;
+        } else if (nodeType === 'image') {
           baseData.image = importedMedia;
           baseData.imageOutputs = [importedMedia];
           baseData.selectedImageIndex = 0;
@@ -491,7 +526,7 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
   {
     name: 'studio_execute_node',
     description:
-      'Execute a canvas node via Antigravity CLI (agy) for text/AI nodes, Google Flow (gflow CLI/MCP) for image/video/audio, local FFmpeg assemble, or Edge TTS. Set maxCredits=0 for quote-only safety guard.',
+      'Execute a canvas node via Antigravity CLI (agy) for text/AI nodes, Google Flow (gflow CLI/MCP) for character/image/video/audio, local FFmpeg assemble, or Edge TTS. Set maxCredits=0 for quote-only safety guard.',
     inputSchema: {
       canvasId: z.string().min(1),
       nodeId: z.string().min(1),

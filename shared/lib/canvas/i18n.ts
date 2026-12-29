@@ -1,6 +1,6 @@
 import { CANVAS_LOCALES, DEFAULT_NODE_COPY } from '@/shared/lib/canvas/copy';
 
-type CanvasNodeType = 'text' | 'note' | 'image' | 'audio' | 'video';
+type CanvasNodeType = 'text' | 'note' | 'character' | 'image' | 'audio' | 'video';
 
 type CanvasTranslationValues = Record<string, string | number>;
 
@@ -12,6 +12,9 @@ export type CanvasTranslator = (
 const DEFAULT_NODE_TITLES = {
   'common.textNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].text.title),
   'common.noteNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].note.title),
+  'common.characterNode': CANVAS_LOCALES.map(
+    (locale) => DEFAULT_NODE_COPY[locale].character.title
+  ),
   'common.imageNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].image.title),
   'common.audioNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].audio.title),
   'common.videoNode': CANVAS_LOCALES.map((locale) => DEFAULT_NODE_COPY[locale].video.title),
@@ -124,6 +127,9 @@ export function getCanvasNodeTypeLabel(
   if (nodeType === 'note') {
     return t('common.noteNodeLabel');
   }
+  if (nodeType === 'character') {
+    return t('common.characterNodeLabel');
+  }
   if (nodeType === 'image') {
     return t('common.imageNodeLabel');
   }
@@ -172,6 +178,8 @@ export function localizeCanvasNodeTitle(
       ? 'common.textNode'
       : nodeType === 'note'
         ? 'common.noteNode'
+        : nodeType === 'character'
+          ? 'common.characterNode'
         : nodeType === 'image'
           ? 'common.imageNode'
           : nodeType === 'audio'

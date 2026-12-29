@@ -13,6 +13,7 @@ import {
   Play,
   Square,
   StickyNote,
+  UserRound,
   Video,
 } from 'lucide-react';
 
@@ -48,6 +49,8 @@ function NodeTypeIcon({
       return <StickyNote className={className} aria-hidden="true" />;
     case 'text':
       return <FileText className={className} aria-hidden="true" />;
+    case 'character':
+      return <UserRound className={className} aria-hidden="true" />;
     case 'image':
       return <ImageIcon className={className} aria-hidden="true" />;
     case 'video':
@@ -169,6 +172,102 @@ export const StudioNodeCard = memo(function StudioNodeCard({
                 '点击右侧面板输入提示词或生成文案…'}
             </p>
           </div>
+        ) : nodeData.nodeType === 'character' ? (
+          nodeData.avatar?.url ? (
+            <div className="space-y-1.5">
+              <div
+                role="button"
+                tabIndex={0}
+                aria-label={`放大查看 ${nodeData.characterName || nodeData.title} 定妆照`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  runtime.onPreviewMedia({
+                    url: getMediaDisplayUrl(nodeData.avatar!.url),
+                    kind: 'image',
+                    title:
+                      nodeData.title || `@${nodeData.characterName || '角色'}`,
+                  });
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    runtime.onPreviewMedia({
+                      url: getMediaDisplayUrl(nodeData.avatar!.url),
+                      kind: 'image',
+                      title:
+                        nodeData.title || `@${nodeData.characterName || '角色'}`,
+                    });
+                  }
+                }}
+                className="relative aspect-[16/10] cursor-zoom-in overflow-hidden rounded-lg border border-violet-200 bg-slate-100"
+              >
+                <img
+                  src={getMediaDisplayUrl(
+                    nodeData.avatar.thumbnailUrl || nodeData.avatar.url
+                  )}
+                  alt={nodeData.characterName || nodeData.title || '角色缩略图'}
+                  className="h-full w-full object-cover object-top transition duration-200 group-hover:scale-[1.02]"
+                />
+                <div className="pointer-events-none absolute top-1.5 left-1.5 flex items-center gap-1">
+                  <span className="rounded bg-white/90 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800 shadow-xs backdrop-blur">
+                    @{nodeData.characterName || '未命名角色'}
+                  </span>
+                  <span
+                    className={`rounded px-1 py-0.5 text-[9px] font-medium shadow-xs backdrop-blur ${
+                      nodeData.entityId
+                        ? 'bg-emerald-50/95 text-emerald-700'
+                        : 'bg-amber-50/95 text-amber-700'
+                    }`}
+                  >
+                    {nodeData.entityId ? '已入库' : '待入库'}
+                  </span>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute right-1.5 bottom-1.5 inline-flex size-6 items-center justify-center rounded-md border border-slate-200 bg-white/90 text-slate-700 opacity-0 shadow-xs backdrop-blur transition group-hover:opacity-100"
+                >
+                  <Maximize2 className="size-3" />
+                </span>
+              </div>
+              {nodeData.prompt.trim() || nodeData.personality.trim() ? (
+                <p className="line-clamp-2 px-0.5 text-[10px] leading-[1.35] text-slate-600">
+                  {nodeData.prompt.trim() || nodeData.personality.trim()}
+                </p>
+              ) : null}
+            </div>
+          ) : (
+            <div className="min-h-[68px] rounded-lg border border-violet-200/80 bg-violet-50/40 p-2">
+              <div className="flex items-start gap-2">
+                <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-violet-200 bg-white text-violet-600">
+                  <UserRound className="size-4" aria-hidden="true" />
+                </div>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-1">
+                    <span className="truncate rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-800">
+                      @{nodeData.characterName || '未命名角色'}
+                    </span>
+                    <span
+                      className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-medium ${
+                        nodeData.entityId
+                          ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          : 'bg-amber-50 text-amber-700 border border-amber-200'
+                      }`}
+                    >
+                      {nodeData.entityId ? '已入库' : '待入库'}
+                    </span>
+                  </div>
+                  <p className="line-clamp-2 text-[10px] leading-[1.35] text-slate-600">
+                    {nodeData.prompt.trim() ||
+                      nodeData.personality.trim() ||
+                      (nodeData.entityId
+                        ? `已绑定实体 · ID: ${nodeData.entityId.slice(0, 8)}`
+                        : '选中后在右侧选择已有角色或创建新角色…')}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )
         ) : nodeData.nodeType === 'image' ? (
           nodeData.image?.url ? (
             <div className="relative aspect-video overflow-hidden rounded-lg border border-slate-200 bg-slate-100">

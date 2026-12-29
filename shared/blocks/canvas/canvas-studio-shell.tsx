@@ -58,6 +58,7 @@ import {
   Underline,
   Undo2,
   Upload,
+  UserRound,
   Video,
   X,
 } from 'lucide-react';
@@ -304,6 +305,7 @@ const MIDJOURNEY_WEIGHT_STEP = 0.1;
 const NODE_CARD_STYLES: Record<CanvasNodeType, string> = {
   text: 'w-[320px]',
   note: 'w-[320px]',
+  character: 'w-[300px]',
   image: 'w-[340px]',
   video: 'w-[356px]',
   audio: 'w-[340px]',
@@ -312,6 +314,7 @@ const NODE_CARD_STYLES: Record<CanvasNodeType, string> = {
 const NODE_ICON_MAP = {
   text: Type,
   note: StickyNote,
+  character: UserRound,
   image: ImageIcon,
   video: Video,
   audio: AudioLines,
@@ -1110,6 +1113,14 @@ function getCanvasMenuItems(
         : undefined,
       icon: StickyNote,
     },
+    character: {
+      nodeType: 'character',
+      label: canvasT(t, 'common.characterNode'),
+      description: pendingConnection
+        ? getCanvasConnectionDescription(t, pendingConnection, 'character')
+        : undefined,
+      icon: UserRound,
+    },
     image: {
       nodeType: 'image',
       label: canvasT(t, 'common.imageNode'),
@@ -1188,6 +1199,9 @@ function getCanvasReferenceToken(
   counts: Record<CanvasNodeType, number>
 ) {
   counts[sourceNodeType] += 1;
+  if (sourceNodeType === 'character') {
+    return `@character${counts[sourceNodeType]}`;
+  }
   if (sourceNodeType === 'image') {
     return `@image${counts[sourceNodeType]}`;
   }
@@ -1215,6 +1229,7 @@ function getCanvasReferenceItems(
   const tokenCounts: Record<CanvasNodeType, number> = {
     text: 0,
     note: 0,
+    character: 0,
     image: 0,
     video: 0,
     audio: 0,
@@ -1308,6 +1323,7 @@ function getRequiredModelScene(
       ? [{ nodeId: 'ref-video', url: 'ref-video' }]
       : [],
     audioInputs: [],
+    characterInputs: [],
   };
 
   return inferCanvasExecutionScene(
@@ -6837,7 +6853,7 @@ function CanvasStudioInner({
                       </TabsContent>
                     </Tabs>
                   </div>
-                ) : (
+                ) : selectedNodeData.nodeType === 'character' ? null : (
                   <div className="space-y-3">
                     <Tabs
                       value={selectedMediaMode || 'generate'}

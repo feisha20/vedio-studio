@@ -35,6 +35,8 @@ export interface GflowCharacter {
   voice: string | null;
   personality: string | null;
   thumbnailMediaId: string | null;
+  thumbnailUrl?: string | null;
+  thumbnailLocalPath?: string | null;
   workflowIds: string[];
 }
 

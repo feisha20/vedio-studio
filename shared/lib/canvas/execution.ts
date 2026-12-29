@@ -7,6 +7,9 @@ import {
 } from '@/shared/lib/canvas/model-options';
 import {
   CanvasAudioNodeData,
+  CanvasCharacterInputMode,
+  CanvasCharacterNodeData,
+  CanvasCharacterScene,
   CanvasExecutionScene,
   CanvasImageNodeData,
   CanvasNodeData,
@@ -62,6 +65,15 @@ export interface ResolvedCanvasNodeInputs {
     url: string;
     durationSec?: number;
     localPath?: string | null;
+  }>;
+  characterInputs: Array<{
+    nodeId: string;
+    characterName: string;
+    entityId: string | null;
+    flowProjectId?: string | null;
+    avatarUrl?: string | null;
+    avatarLocalPath?: string | null;
+    description?: string | null;
   }>;
 }
 
@@ -152,6 +164,25 @@ export type CanvasTextTaskDescriptor = {
   inputs: ResolvedCanvasNodeInputs;
 };
 
+export type CanvasCharacterTaskDescriptor = {
+  kind: 'character';
+  scene: CanvasCharacterScene;
+  provider: 'gflow';
+  model: string;
+  characterMode: CanvasCharacterInputMode;
+  characterName: string;
+  entityId: string | null;
+  prompt: string;
+  bodyPrompt: string;
+  voice: string;
+  personality: string;
+  avatarImage: {
+    url: string;
+    localPath?: string | null;
+  } | null;
+  inputs: ResolvedCanvasNodeInputs;
+};
+
 function collectTextContext(inputs: ResolvedCanvasNodeInputs): string {
   return inputs.textInputs
     .map((item, index) => `[Text ${index + 1}] ${item.text}`)
@@ -235,6 +266,7 @@ export function resolveCanvasNodeInputs(
     [];
   const videoInputs: ResolvedCanvasNodeInputs['videoInputs'] = [];
   const audioInputs: ResolvedCanvasNodeInputs['audioInputs'] = [];
+  const characterInputs: ResolvedCanvasNodeInputs['characterInputs'] = [];
 
   for (const edge of incomingEdges) {
     const sourceNode = getCanvasNodeById(graph, edge.source);
@@ -296,6 +328,36 @@ export function resolveCanvasNodeInputs(
         localPath: sourceData.audio?.localPath || null,
       });
     }
+
+    if (sourceData.nodeType === 'character') {
+      const charName = sourceData.characterName.trim();
+      const description =
+        [
+          sourceData.prompt.trim(),
+          sourceData.bodyPrompt.trim(),
+          sourceData.personality.trim(),
+        ]
+          .filter(Boolean)
+          .join('；') || null;
+      if (charName || sourceData.entityId) {
+        characterInputs.push({
+          nodeId: sourceNode.id,
+          characterName: charName || sourceData.title.replace(/^@/, '').trim(),
+          entityId: sourceData.entityId || null,
+          flowProjectId: sourceData.flowProjectId || null,
+          avatarUrl: sourceData.avatar?.url || null,
+          avatarLocalPath: sourceData.avatar?.localPath || null,
+          description,
+        });
+      }
+      if (targetNodeData?.nodeType === 'text' && (charName || description)) {
+        const display = charName || sourceData.title.replace(/^@/, '').trim();
+        textInputs.push({
+          nodeId: sourceNode.id,
+          text: `角色 @${display}${description ? `：${description}` : ''}`,
+        });
+      }
+    }
   }
 
   return {
@@ -305,6 +367,7 @@ export function resolveCanvasNodeInputs(
     omniReferenceInputs,
     videoInputs,
     audioInputs,
+    characterInputs,
   };
 }
 
@@ -319,6 +382,10 @@ export function inferCanvasExecutionScene(
 
   if (nodeType === 'note') {
     return 'text-to-text';
+  }
+
+  if (nodeType === 'character') {
+    return 'character-create';
   }
 
   if (nodeType === 'image') {
@@ -368,6 +435,15 @@ export function getCanvasUnsupportedInputMessage(
 
   if (nodeType === 'image' && inputs.audioInputs.length > 0) {
     return '图片节点不支持直接接入音频输入。';
+  }
+
+  if (nodeType === 'character') {
+    if (inputs.videoInputs.length > 0) {
+      return '角色节点不支持接入视频输入，请连接文本/笔记或定妆图片。';
+    }
+    if (inputs.audioInputs.length > 0) {
+      return '角色节点不支持接入音频输入。';
+    }
   }
 
   if (nodeType === 'audio') {
@@ -894,12 +970,94 @@ export function buildCanvasMediaTaskDescriptor(
   };
 }
 
+export function buildCanvasCharacterTaskDescriptor(
+  nodeData: CanvasCharacterNodeData,
+  inputs: ResolvedCanvasNodeInputs
+): CanvasCharacterTaskDescriptor | CanvasExecutionBuildError {
+  const unsupportedMessage = getCanvasUnsupportedInputMessage(
+    nodeData.nodeType,
+    inputs
+  );
+  if (unsupportedMessage) {
+    return {
+      ok: false,
+      code: 'unsupported_input_type',
+      message: unsupportedMessage,
+    };
+  }
+
+  const rawTitle = nodeData.title.replace(/^@/, '').trim();
+  const isDefaultTitle =
+    !rawTitle || rawTitle === '角色节点' || rawTitle === 'Character Node';
+  const characterName =
+    nodeData.characterName.trim() || (!isDefaultTitle ? rawTitle : '');
+
+  const avatarImage = nodeData.avatar?.url
+    ? {
+        url: nodeData.avatar.url,
+        localPath: nodeData.avatar.localPath || null,
+      }
+    : inputs.imageInputs[0]
+      ? {
+          url: inputs.imageInputs[0].url,
+          localPath: inputs.imageInputs[0].localPath || null,
+        }
+      : null;
+
+  const prompt = composeCanvasPrompt({
+    prompt: nodeData.prompt,
+    inputs,
+  });
+
+  if (nodeData.characterMode === 'existing') {
+    if (!nodeData.entityId && !characterName) {
+      return {
+        ok: false,
+        code: 'prompt_required',
+        message: '请先在右侧选择一个已有的 Flow 角色，或切换到「新建角色」模式。',
+      };
+    }
+  } else {
+    if (!characterName) {
+      return {
+        ok: false,
+        code: 'prompt_required',
+        message: '请填写角色名称（例如：诸葛亮）。',
+      };
+    }
+    if (!avatarImage && !prompt) {
+      return {
+        ok: false,
+        code: 'prompt_required',
+        message: '请填写角色外观描述、上传定妆照，或连接上游文本/图片节点。',
+      };
+    }
+  }
+
+  return {
+    kind: 'character',
+    scene: 'character-create',
+    provider: 'gflow',
+    model: nodeData.model || 'gflow-character',
+    characterMode: nodeData.characterMode,
+    characterName,
+    entityId: nodeData.entityId || null,
+    prompt,
+    bodyPrompt: nodeData.bodyPrompt.trim(),
+    voice: nodeData.voice.trim(),
+    personality: nodeData.personality.trim(),
+    avatarImage,
+    inputs,
+  };
+}
+
 export function buildCanvasNodeTaskDescriptor(
   graph: SerializedCanvasGraph,
   nodeId: string
 ):
   | CanvasTextTaskDescriptor
   | CanvasMediaTaskDescriptor
+  | CanvasCharacterTaskDescriptor
   | CanvasExecutionBuildError {
   const node = getCanvasNodeById(graph, nodeId);
   if (!node) {
@@ -915,6 +1073,10 @@ export function buildCanvasNodeTaskDescriptor(
 
   if (nodeData.nodeType === 'text' || nodeData.nodeType === 'note') {
     return buildCanvasTextTaskDescriptor(nodeData, inputs);
+  }
+
+  if (nodeData.nodeType === 'character') {
+    return buildCanvasCharacterTaskDescriptor(nodeData, inputs);
   }
 
   return buildCanvasMediaTaskDescriptor(nodeData, inputs);
