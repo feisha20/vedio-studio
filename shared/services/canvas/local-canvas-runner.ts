@@ -17,6 +17,7 @@ import {
   downloadComfyOutput,
   injectComfyWorkflowInputs,
   pollComfyPrompt,
+  prepareComfyVideoPrompt,
   submitComfyPrompt,
   uploadImageToComfy,
 } from '@/lib/comfyui/client';
@@ -1351,20 +1352,25 @@ export async function executeLocalCanvasNode({
         }
       }
 
-      const cleanPrompt = mediaDescriptor.prompt
-        .replace(/([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})|@+/g, (m, email) =>
-          email ? m : ''
-        )
-        .trim();
       const videoNode = nodeData as CanvasVideoNodeData;
       const parsedDur = Number(videoNode.duration);
+      const durationSec =
+        Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null;
+      const submittedPrompt = prepareComfyVideoPrompt({
+        rawPrompt: mediaDescriptor.prompt,
+        nodePrompt: videoNode.prompt,
+        workflow,
+        hasFirstFrame: Boolean(firstFrameName),
+        hasLastFrame: Boolean(lastFrameName),
+        durationSec,
+      });
       const injected = injectComfyWorkflowInputs(workflow, {
-        prompt: cleanPrompt,
+        prompt: submittedPrompt,
         negativePrompt: settings.comfyuiNegativePrompt,
         firstFrameName,
         lastFrameName,
         aspectRatio: videoNode.aspectRatio || '16:9',
-        durationSec: Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null,
+        durationSec,
         resolution: videoNode.resolution || null,
         promptNodeId: settings.comfyuiPromptNodeId || null,
         imageNodeId: settings.comfyuiImageNodeId || null,
@@ -1386,6 +1392,7 @@ export async function executeLocalCanvasNode({
           comfyuiBaseUrl: baseUrl,
           workflowKind: preferredKind,
           promptId,
+          submittedPrompt,
           statusMessage: '已提交至 ComfyUI，等待 GPU 渲染…',
         },
       });

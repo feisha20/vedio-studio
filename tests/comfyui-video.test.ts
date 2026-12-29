@@ -9,7 +9,10 @@ import {
   cancelComfyPrompt,
   downloadComfyOutput,
   injectComfyWorkflowInputs,
+  isMiniMaxH3Workflow,
   pollComfyPrompt,
+  prepareComfyVideoPrompt,
+  sanitizePromptForComfyVideo,
   submitComfyPrompt,
   testComfyConnection,
   uploadImageToComfy,
@@ -318,4 +321,82 @@ test('ProviderSettings defaults keep cookie compact and validate ComfyUI setting
 
   const cookieLen = serializeProviderSettingsCookie(DEFAULT_PROVIDER_SETTINGS).length;
   assert.ok(cookieLen < 2000, `cookie too large: ${cookieLen}`);
+});
+
+test('sanitizePromptForComfyVideo, isMiniMaxH3Workflow, and prepareComfyVideoPrompt prevent narration leakage', () => {
+  const wrapped = `Context from connected text nodes:
+[Text 1] 镜头设定：午后暖光咖啡厅靠窗位置。
+
+User request:
+画面中不要出现任何文字：35mm 电影感中近景缓慢推进，@小美 捧着咖啡杯微笑；仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐。`;
+
+  assert.equal(
+    sanitizePromptForComfyVideo(wrapped),
+    '35mm 电影感中近景缓慢推进，小美 捧着咖啡杯微笑'
+  );
+
+  assert.equal(isMiniMaxH3Workflow(SAMPLE_MINIMAX_H3_API_WF), true);
+  assert.equal(
+    isMiniMaxH3Workflow({
+      '1': { class_type: 'CLIPLoader', inputs: { type: 'minimax' } },
+    }),
+    true
+  );
+  assert.equal(
+    isMiniMaxH3Workflow({
+      '1': { class_type: 'UNETLoader', inputs: { unet_name: 'minimax_h3_fl2va.safetensors' } },
+    }),
+    true
+  );
+  assert.equal(
+    isMiniMaxH3Workflow({
+      '1': { class_type: 'CLIPTextEncode', inputs: { text: 'wan video' } },
+    }),
+    false
+  );
+
+  const t2v = prepareComfyVideoPrompt({
+    rawPrompt: wrapped,
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: false,
+  });
+  assert.match(t2v, /^integrated_multimodal_description: \[Shot 1\] 35mm 电影感中近景缓慢推进/);
+  assert.match(t2v, /no dialogue, no voiceover, no narration/);
+  assert.match(t2v, /non_diegetic_music: N\/A$/);
+  assert.doesNotMatch(t2v, /Context from connected text nodes/);
+  assert.doesNotMatch(t2v, /User request/);
+  assert.doesNotMatch(t2v, /画面中不要出现任何文字/);
+
+  const i2v = prepareComfyVideoPrompt({
+    rawPrompt: '画面中不要出现任何文字：微风吹拂窗帘',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: true,
+  });
+  assert.match(i2v, /^For the target video, at 0\.00 seconds into the target video, <Picture 1>/);
+
+  const fl2v = prepareComfyVideoPrompt({
+    rawPrompt: '微风吹拂窗帘',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: true,
+    hasLastFrame: true,
+    durationSec: 8,
+  });
+  assert.match(fl2v, /Picture 2 \(from Shot 1\) aligns with the 8\.00-second mark/);
+
+  const dialogue = prepareComfyVideoPrompt({
+    rawPrompt: '女生微笑说 <d>[Chinese] 你好</d>',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: false,
+  });
+  assert.match(dialogue, /<d>\[Chinese\] 你好<\/d>/);
+  assert.doesNotMatch(dialogue, /zero human voice/);
+
+  const manual = 'integrated_multimodal_description: [Shot 1] custom\noverall_soundscape: rain\nnon_diegetic_music: N/A';
+  assert.equal(
+    prepareComfyVideoPrompt({
+      rawPrompt: manual,
+      workflow: SAMPLE_MINIMAX_H3_API_WF,
+    }),
+    manual
+  );
 });

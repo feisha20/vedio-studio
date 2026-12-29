@@ -136,6 +136,99 @@ function replacePlaceholders(
   return { value, matched };
 }
 
+export function sanitizePromptForComfyVideo(rawPrompt: string): string {
+  let text = String(rawPrompt || '').replace(/\r\n/g, '\n').trim();
+  if (!text) return '';
+
+  const userReqMatch = text.match(/User request:\s*\n([\s\S]+)$/i);
+  if (userReqMatch && userReqMatch[1].trim()) {
+    text = userReqMatch[1].trim();
+  } else {
+    text = text
+      .replace(/^Context from connected text nodes:\s*\n?/i, '')
+      .replace(/^\[Text\s+\d+\]\s*/gim, '')
+      .replace(/^User request:\s*\n?/gim, '')
+      .trim();
+  }
+
+  text = text
+    .replace(/^(?:NO TEXT IN THE IMAGE:|画面中不要出现任何文字[：:]|无文字[：:])\s*/i, '')
+    .replace(
+      /[；;，,。]?\s*仅保留轻柔自然环境拟音[，,]?\s*严禁人物开口说话[、,，]?\s*严禁旁白与背景音乐[。]?/g,
+      ''
+    )
+    .replace(
+      /([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})|@+/g,
+      (match, email) => (email ? match : '')
+    )
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/[ \t]{2,}/g, ' ')
+    .replace(/[。；;，,\s]+$/g, '')
+    .trim();
+
+  return text;
+}
+
+export function isMiniMaxH3Workflow(workflow: ComfyApiWorkflow): boolean {
+  for (const node of Object.values(workflow)) {
+    if (!node) continue;
+    if (/minimax/i.test(node.class_type || '')) return true;
+    const inputs = node.inputs || {};
+    if (typeof inputs.type === 'string' && /minimax/i.test(inputs.type)) {
+      return true;
+    }
+    for (const val of Object.values(inputs)) {
+      if (typeof val === 'string' && /minimax_h3/i.test(val)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function prepareComfyVideoPrompt(params: {
+  rawPrompt: string;
+  nodePrompt?: string | null;
+  workflow: ComfyApiWorkflow;
+  hasFirstFrame?: boolean;
+  hasLastFrame?: boolean;
+  durationSec?: number | null;
+}): string {
+  const source =
+    typeof params.nodePrompt === 'string' && params.nodePrompt.trim()
+      ? params.nodePrompt
+      : params.rawPrompt;
+  const cleanPrompt = sanitizePromptForComfyVideo(source);
+  if (!cleanPrompt) return '';
+
+  if (!isMiniMaxH3Workflow(params.workflow)) {
+    return cleanPrompt;
+  }
+
+  if (/integrated_multimodal_description\s*:/i.test(cleanPrompt)) {
+    return cleanPrompt;
+  }
+
+  const dur =
+    typeof params.durationSec === 'number' && Number.isFinite(params.durationSec) && params.durationSec > 0
+      ? Math.max(3, Math.min(10, params.durationSec))
+      : 6;
+
+  let header = '';
+  if (params.hasFirstFrame && params.hasLastFrame) {
+    header = `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the ${dur.toFixed(2)}-second mark of the target video.\n\n`;
+  } else if (params.hasFirstFrame) {
+    header = `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n`;
+  }
+
+  const hasDialogueTags = /<d>[\s\S]*?<\/d>/i.test(cleanPrompt);
+  if (hasDialogueTags) {
+    return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}\noverall_soundscape: Realistic natural environmental ambience matching the visual scene.\nnon_diegetic_music: N/A`;
+  }
+
+  return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}. Strictly visual scene only; no dialogue, no voiceover, no narration, no speech, and no on-screen text; all characters keep their lips closed.\noverall_soundscape: Realistic quiet natural ambient sound and subtle environmental foley matching the visual scene only; strictly zero human voice, zero speech, and zero narration.\nnon_diegetic_music: N/A`;
+}
+
 export function injectComfyWorkflowInputs(
   workflow: ComfyApiWorkflow,
   params: InjectComfyWorkflowParams
