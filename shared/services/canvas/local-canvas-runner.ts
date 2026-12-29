@@ -17,6 +17,11 @@ import {
   queryCyberbaraTask,
   runCyberbaraText,
 } from '@/lib/cyberbara';
+import {
+  cancelCharacterAsyncTask,
+  pollCharacterAsyncTask,
+  startCharacterAsyncTask,
+} from '@/lib/gflow/character-tasks';
 import { GflowClient } from '@/lib/gflow/client';
 import type {
   GflowCharacter,
@@ -802,77 +807,36 @@ export async function executeLocalCanvasNode({
       throw new Error(message);
     }
 
-    const client = new GflowClient(settings);
-    try {
-      let resolvedChar: GflowCharacter;
-      if (descriptor.characterMode === 'existing') {
-        const list = await client.listCharacters(projectId, {
-          useCache: false,
-          syncThumbnails: true,
-        });
-        const found = list.find(
-          (ch) =>
-            (descriptor.entityId && ch.entityId === descriptor.entityId) ||
-            (descriptor.characterName &&
-              ch.displayName.trim() === descriptor.characterName.trim())
-        );
-        if (!found) {
-          throw new Error(
-            '当前 Flow 项目中未找到该角色，请刷新角色库或切换到「新建角色」模式。'
-          );
-        }
-        resolvedChar = found;
-      } else {
-        const imagePath =
-          descriptor.avatarImage?.localPath ||
-          (descriptor.avatarImage?.url
-            ? resolveLocalMediaPathFromUrl(descriptor.avatarImage.url)
-            : null) ||
-          null;
-        try {
-          resolvedChar = await client.createCharacter({
-            projectId,
-            name: descriptor.characterName,
-            imagePath,
-            facePrompt: imagePath ? null : descriptor.prompt,
-            bodyPrompt: imagePath ? null : descriptor.bodyPrompt || null,
-            voice: descriptor.voice || null,
-            personality: descriptor.personality || null,
-          });
-        } catch (createErr) {
-          // Flow may have saved the entity before a slow browser cleanup/timeout.
-          const list = await client
-            .listCharacters(projectId, { useCache: false })
-            .catch(() => [] as GflowCharacter[]);
-          const recovered = list.find(
-            (ch) => ch.displayName.trim() === descriptor.characterName.trim()
-          );
-          if (!recovered) {
-            throw createErr;
-          }
-          resolvedChar = recovered;
-        }
+    const existingAvatar =
+      nodeData.nodeType === 'character' ? nodeData.avatar : null;
+    const fallbackAvatar = descriptor.avatarImage;
+    const fallbackVoice = descriptor.voice;
+    const fallbackPersonality = descriptor.personality;
+    const characterMode = descriptor.characterMode;
+    const characterName = descriptor.characterName;
+    const entityId = descriptor.entityId;
+    const facePrompt = descriptor.prompt;
+    const bodyPrompt = descriptor.bodyPrompt;
+
+    const persistCharacterSuccess = async (resolvedChar: GflowCharacter) => {
+      const latest = await findLocalCanvasRun({ canvasId, runId: run.id });
+      if (!latest || latest.status !== 'running') {
+        return;
       }
-
       const completedAt = nowIso();
-      const avatarMedia: CanvasNodeMedia | null =
-        nodeData.nodeType === 'character' &&
-        nodeData.avatar?.url &&
-        nodeData.avatar.source === 'uploaded'
-          ? nodeData.avatar
-          : resolvedChar.thumbnailUrl
-            ? createGeneratedMedia(resolvedChar.thumbnailUrl, 'image', {
-                localPath: resolvedChar.thumbnailLocalPath || null,
-              })
-            : nodeData.nodeType === 'character' && nodeData.avatar?.url
-              ? nodeData.avatar
-              : descriptor.avatarImage?.url
-                ? createGeneratedMedia(descriptor.avatarImage.url, 'image', {
-                    localPath: descriptor.avatarImage.localPath || null,
-                  })
-                : null;
-
-      const nextRun = await updateLocalCanvasRun({
+      const nodePatch = buildCharacterCompletionPatch({
+        nodeId,
+        runId: run.id,
+        completedAt,
+        projectId,
+        characterMode,
+        resolvedChar,
+        existingAvatar,
+        fallbackAvatar,
+        fallbackVoice,
+        fallbackPersonality,
+      });
+      await updateLocalCanvasRun({
         canvasId,
         runId: run.id,
         status: 'success',
@@ -881,57 +845,196 @@ export async function executeLocalCanvasNode({
         responsePayload: {
           character: resolvedChar,
           projectId,
-          mode: descriptor.characterMode,
+          mode: characterMode,
+          characterName,
+          nodePatch,
         },
       });
-
-      const nodePatch: CanvasNodePatch = {
-        nodeId,
-        status: 'success',
-        errorMessage: null,
-        lastRunId: run.id,
-        lastCompletedAt: completedAt,
-        lastScene: 'character-create',
-        costCredits: 0,
-        characterMode: descriptor.characterMode,
-        characterName: resolvedChar.displayName,
-        entityId: resolvedChar.entityId,
-        flowProjectId: projectId,
-        thumbnailMediaId: resolvedChar.thumbnailMediaId,
-        avatar: avatarMedia,
-        voice: resolvedChar.voice || descriptor.voice,
-        personality: resolvedChar.personality || descriptor.personality,
-      };
-      const updatedCanvas = await applyLocalCanvasNodePatch({
+      await applyLocalCanvasNodePatch({
         canvasId,
         patch: nodePatch,
       });
-      return {
-        run: nextRun || { ...run, status: 'success', finishedAt: completedAt },
-        nodePatch,
-        revision: updatedCanvas?.revision ?? canvas.revision,
+    };
+
+    const persistCharacterFailure = async (message: string) => {
+      const latest = await findLocalCanvasRun({ canvasId, runId: run.id });
+      if (!latest || latest.status !== 'running') {
+        return;
+      }
+      const finishedAt = nowIso();
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
       };
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
       await updateLocalCanvasRun({
         canvasId,
         runId: run.id,
         status: 'failed',
         errorCode: 'character_failed',
         errorMessage: message,
-        finishedAt: nowIso(),
+        finishedAt,
+        responsePayload: {
+          projectId,
+          mode: characterMode,
+          characterName,
+          nodePatch,
+        },
       });
       await applyLocalCanvasNodePatch({
         canvasId,
-        patch: {
-          nodeId,
-          status: 'error',
-          errorMessage: message,
-          lastRunId: run.id,
-        },
+        patch: nodePatch,
       });
-      throw err;
-    }
+    };
+
+    const { taskId } = startCharacterAsyncTask(
+      async ({ isCanceled, setStatusMessage }) => {
+        const client = new GflowClient(settings);
+        let resolvedChar: GflowCharacter;
+
+        try {
+          if (characterMode === 'existing') {
+            setStatusMessage('正在读取项目角色并同步缩略图…');
+            const list = await client.listCharacters(projectId, {
+              useCache: false,
+              syncThumbnails: true,
+            });
+            const found = findMatchingCharacter(list, {
+              entityId,
+              characterName,
+            });
+            if (!found) {
+              throw new Error(
+                '当前 Flow 项目中未找到该角色，请刷新角色库或切换到「新建角色」模式。'
+              );
+            }
+            resolvedChar = found;
+          } else {
+            setStatusMessage('正在检查项目内是否已有同名角色…');
+            const existingList = await client
+              .listCharacters(projectId, { useCache: false })
+              .catch(() => [] as GflowCharacter[]);
+            const matchedExisting = findMatchingCharacter(existingList, {
+              entityId,
+              characterName,
+            });
+
+            if (matchedExisting) {
+              setStatusMessage(`已复用现有角色 @${matchedExisting.displayName}，正在同步缩略图…`);
+              if (!matchedExisting.thumbnailUrl) {
+                const syncedList = await client
+                  .listCharacters(projectId, {
+                    useCache: false,
+                    syncThumbnails: true,
+                  })
+                  .catch(() => [] as GflowCharacter[]);
+                const syncedMatch = findMatchingCharacter(syncedList, {
+                  entityId: matchedExisting.entityId,
+                  characterName: matchedExisting.displayName,
+                });
+                resolvedChar = syncedMatch || matchedExisting;
+              } else {
+                resolvedChar = matchedExisting;
+              }
+            } else {
+              const imagePath =
+                fallbackAvatar?.localPath ||
+                (fallbackAvatar?.url
+                  ? resolveLocalMediaPathFromUrl(fallbackAvatar.url)
+                  : null) ||
+                null;
+              setStatusMessage(
+                bodyPrompt && !imagePath
+                  ? '正在 Google Flow 创建角色与三视图（约需 3–6 分钟）…'
+                  : '正在 Google Flow 创建角色（约需 1–3 分钟）…'
+              );
+              try {
+                resolvedChar = await client.createCharacter({
+                  projectId,
+                  name: characterName,
+                  imagePath,
+                  facePrompt: imagePath ? null : facePrompt,
+                  bodyPrompt: imagePath ? null : bodyPrompt || null,
+                  voice: fallbackVoice || null,
+                  personality: fallbackPersonality || null,
+                });
+              } catch (createErr) {
+                // Flow may have saved the entity before a slow browser cleanup/timeout.
+                const list = await client
+                  .listCharacters(projectId, { useCache: false })
+                  .catch(() => [] as GflowCharacter[]);
+                const recovered = findMatchingCharacter(list, {
+                  characterName,
+                });
+                if (!recovered) {
+                  throw createErr;
+                }
+                if (!recovered.thumbnailUrl) {
+                  const syncedList = await client
+                    .listCharacters(projectId, {
+                      useCache: false,
+                      syncThumbnails: true,
+                    })
+                    .catch(() => [] as GflowCharacter[]);
+                  resolvedChar =
+                    findMatchingCharacter(syncedList, {
+                      entityId: recovered.entityId,
+                      characterName: recovered.displayName,
+                    }) || recovered;
+                } else {
+                  resolvedChar = recovered;
+                }
+              }
+            }
+          }
+
+          if (!isCanceled()) {
+            await persistCharacterSuccess(resolvedChar);
+          }
+          return resolvedChar;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!isCanceled()) {
+            await persistCharacterFailure(message);
+          }
+          throw err;
+        }
+      }
+    );
+
+    const runningRun = await updateLocalCanvasRun({
+      canvasId,
+      runId: run.id,
+      status: 'running',
+      aiTaskId: taskId,
+      responsePayload: {
+        projectId,
+        mode: characterMode,
+        characterName,
+        entityId,
+        voice: fallbackVoice,
+        personality: fallbackPersonality,
+        avatar: existingAvatar,
+        fallbackAvatar,
+        statusMessage: '正在启动角色任务…',
+      },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId,
+      status: 'running',
+      errorMessage: null,
+      lastRunId: run.id,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: runningRun || { ...run, status: 'running', aiTaskId: taskId },
+      nodePatch,
+      revision: updatedCanvas?.revision ?? canvas.revision,
+    };
   }
 
   // Google Flow (gflow CLI & MCP) execution path
@@ -1184,10 +1287,236 @@ export async function queryLocalCanvasNodeRun({
     run.status === 'canceled' ||
     !run.aiTaskId
   ) {
+    const persistedPatch =
+      (run.status === 'success' || run.status === 'failed') &&
+      run.responsePayload?.nodePatch &&
+      typeof run.responsePayload.nodePatch === 'object'
+        ? (run.responsePayload.nodePatch as CanvasNodePatch)
+        : null;
     return {
       run,
-      nodePatch: null,
+      nodePatch: persistedPatch,
       revision: null,
+    };
+  }
+
+  if (run.aiTaskId.startsWith('char-')) {
+    const payload = (run.responsePayload || {}) as Record<string, unknown>;
+    const projectId =
+      typeof payload.projectId === 'string' ? payload.projectId : '';
+    const characterMode =
+      payload.mode === 'existing' ? 'existing' : 'create';
+    const characterName =
+      typeof payload.characterName === 'string' ? payload.characterName : '';
+    const existingAvatar =
+      payload.avatar && typeof payload.avatar === 'object'
+        ? (payload.avatar as CanvasNodeMedia)
+        : null;
+    const fallbackAvatar =
+      payload.fallbackAvatar && typeof payload.fallbackAvatar === 'object'
+        ? (payload.fallbackAvatar as { url: string; localPath?: string | null })
+        : null;
+    const fallbackVoice =
+      typeof payload.voice === 'string' ? payload.voice : '';
+    const fallbackPersonality =
+      typeof payload.personality === 'string' ? payload.personality : '';
+
+    const polled = pollCharacterAsyncTask(run.aiTaskId);
+    if (!polled) {
+      if (projectId && characterName) {
+        const client = new GflowClient(settings);
+        const list = await client
+          .listCharacters(projectId, { useCache: false, syncThumbnails: true })
+          .catch(() => [] as GflowCharacter[]);
+        const recovered = findMatchingCharacter(list, { characterName });
+        if (recovered) {
+          const completedAt = nowIso();
+          const nodePatch = buildCharacterCompletionPatch({
+            nodeId: run.nodeId,
+            runId: run.id,
+            completedAt,
+            projectId,
+            characterMode,
+            resolvedChar: recovered,
+            existingAvatar,
+            fallbackAvatar,
+            fallbackVoice,
+            fallbackPersonality,
+          });
+          const nextRun = await updateLocalCanvasRun({
+            canvasId,
+            runId: run.id,
+            status: 'success',
+            costCredits: 0,
+            finishedAt: completedAt,
+            responsePayload: {
+              ...payload,
+              character: recovered,
+              nodePatch,
+            },
+          });
+          const updatedCanvas = await applyLocalCanvasNodePatch({
+            canvasId,
+            patch: nodePatch,
+          });
+          return {
+            run: nextRun || { ...run, status: 'success', finishedAt: completedAt },
+            nodePatch,
+            revision: updatedCanvas?.revision ?? null,
+          };
+        }
+      }
+      const finishedAt = nowIso();
+      const message = '角色任务记录已失效（可能服务已重启），请重新运行节点。';
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+      };
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'task_not_found',
+        errorMessage: message,
+        finishedAt,
+        responsePayload: { ...payload, nodePatch },
+      });
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'failed', errorMessage: message, finishedAt },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    if (polled.status === 'running') {
+      return {
+        run: {
+          ...run,
+          responsePayload: {
+            ...payload,
+            statusMessage: polled.statusMessage,
+          },
+        },
+        nodePatch: null,
+        revision: null,
+      };
+    }
+
+    if (polled.status === 'canceled') {
+      const finishedAt = nowIso();
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'canceled',
+        errorCode: 'canceled',
+        errorMessage: '用户已取消',
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'idle',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    if (polled.status === 'failed' || !polled.character) {
+      const fresh = await findLocalCanvasRun({ canvasId, runId: run.id });
+      if (fresh && fresh.status !== 'running') {
+        const persistedPatch =
+          fresh.responsePayload?.nodePatch &&
+          typeof fresh.responsePayload.nodePatch === 'object'
+            ? (fresh.responsePayload.nodePatch as CanvasNodePatch)
+            : null;
+        return { run: fresh, nodePatch: persistedPatch, revision: null };
+      }
+      const finishedAt = nowIso();
+      const message = polled.error || '角色创建失败';
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+      };
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'character_failed',
+        errorMessage: message,
+        finishedAt,
+        responsePayload: { ...payload, nodePatch },
+      });
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'failed', errorMessage: message, finishedAt },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+
+    const fresh = await findLocalCanvasRun({ canvasId, runId: run.id });
+    if (fresh && fresh.status === 'success') {
+      const persistedPatch =
+        fresh.responsePayload?.nodePatch &&
+        typeof fresh.responsePayload.nodePatch === 'object'
+          ? (fresh.responsePayload.nodePatch as CanvasNodePatch)
+          : null;
+      return { run: fresh, nodePatch: persistedPatch, revision: null };
+    }
+
+    const completedAt = nowIso();
+    const nodePatch = buildCharacterCompletionPatch({
+      nodeId: run.nodeId,
+      runId: run.id,
+      completedAt,
+      projectId,
+      characterMode,
+      resolvedChar: polled.character,
+      existingAvatar,
+      fallbackAvatar,
+      fallbackVoice,
+      fallbackPersonality,
+    });
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId: run.id,
+      status: 'success',
+      costCredits: 0,
+      finishedAt: completedAt,
+      responsePayload: {
+        ...payload,
+        character: polled.character,
+        nodePatch,
+      },
+    });
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: nextRun || { ...run, status: 'success', finishedAt: completedAt },
+      nodePatch,
+      revision: updatedCanvas?.revision ?? null,
     };
   }
 
@@ -1617,6 +1946,76 @@ export async function queryLocalCanvasNodeRun({
   };
 }
 
+function buildCharacterCompletionPatch({
+  nodeId,
+  runId,
+  completedAt,
+  projectId,
+  characterMode,
+  resolvedChar,
+  existingAvatar,
+  fallbackAvatar,
+  fallbackVoice,
+  fallbackPersonality,
+}: {
+  nodeId: string;
+  runId: string;
+  completedAt: string;
+  projectId: string;
+  characterMode: 'existing' | 'create';
+  resolvedChar: GflowCharacter;
+  existingAvatar?: CanvasNodeMedia | null;
+  fallbackAvatar?: { url: string; localPath?: string | null } | null;
+  fallbackVoice?: string;
+  fallbackPersonality?: string;
+}): CanvasNodePatch {
+  const avatarMedia: CanvasNodeMedia | null =
+    existingAvatar?.url && existingAvatar.source === 'uploaded'
+      ? existingAvatar
+      : resolvedChar.thumbnailUrl
+        ? createGeneratedMedia(resolvedChar.thumbnailUrl, 'image', {
+            localPath: resolvedChar.thumbnailLocalPath || null,
+          })
+        : existingAvatar?.url
+          ? existingAvatar
+          : fallbackAvatar?.url
+            ? createGeneratedMedia(fallbackAvatar.url, 'image', {
+                localPath: fallbackAvatar.localPath || null,
+              })
+            : null;
+
+  return {
+    nodeId,
+    status: 'success',
+    errorMessage: null,
+    lastRunId: runId,
+    lastCompletedAt: completedAt,
+    lastScene: 'character-create',
+    costCredits: 0,
+    characterMode,
+    characterName: resolvedChar.displayName,
+    entityId: resolvedChar.entityId,
+    flowProjectId: projectId,
+    thumbnailMediaId: resolvedChar.thumbnailMediaId,
+    avatar: avatarMedia,
+    voice: resolvedChar.voice || fallbackVoice || '',
+    personality: resolvedChar.personality || fallbackPersonality || '',
+  };
+}
+
+function findMatchingCharacter(
+  list: GflowCharacter[],
+  params: { entityId?: string | null; characterName?: string | null }
+): GflowCharacter | undefined {
+  const wantId = (params.entityId || '').trim();
+  const wantName = (params.characterName || '').trim().toLowerCase();
+  return list.find(
+    (ch) =>
+      (wantId && ch.entityId === wantId) ||
+      (wantName && ch.displayName.trim().toLowerCase() === wantName)
+  );
+}
+
 export async function cancelLocalCanvasNodeRun({
   canvasId,
   runId,
@@ -1643,7 +2042,9 @@ export async function cancelLocalCanvasNodeRun({
     cancelAgyAsyncTask(run.aiTaskId);
   }
 
-  if (run.provider === 'gflow' && run.aiTaskId) {
+  if (run.aiTaskId?.startsWith('char-')) {
+    cancelCharacterAsyncTask(run.aiTaskId);
+  } else if (run.provider === 'gflow' && run.aiTaskId) {
     const client = new GflowClient(settings);
     const transport =
       (run.responsePayload?.gflowTransport as 'mcp' | 'cli' | undefined) ||

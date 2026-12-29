@@ -4,11 +4,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  cancelCharacterAsyncTask,
+  pollCharacterAsyncTask,
+  startCharacterAsyncTask,
+} from '../lib/gflow/character-tasks';
+import {
   enrichCharactersWithCachedThumbnails,
   findCachedCharacterThumbnail,
 } from '../lib/gflow/character-thumbnails';
+import {
+  isGflowProfileLockedError,
+  retryOnProfileLock,
+  withGflowProfileLock,
+} from '../lib/gflow/client';
 
 import {
+  buildGflowCliEnv,
   buildImageGenerateArgs,
   buildProjectCreateArgs,
   buildVideoEditArgs,
@@ -340,12 +351,38 @@ test('character node normalizes, patches, resolves upstream/downstream inputs, a
     ],
   };
 
-  // Upstream text + image -> character create descriptor
+  // Upstream text + image -> character create descriptor keeps its own prompt clean
   const charDesc = buildCanvasNodeTaskDescriptor(graph, 'char-1');
   assert.ok('kind' in charDesc && charDesc.kind === 'character');
   assert.equal(charDesc.characterName, '诸葛亮');
   assert.equal(charDesc.avatarImage?.url, '/api/media/local/a.png');
-  assert.match(charDesc.prompt, /2\.5头身Q版国风军师/);
+  assert.equal(charDesc.prompt, '素白八卦道袍');
+
+  // Empty-prompt character node inherits upstream text cleanly
+  const inheritedGraph: SerializedCanvasGraph = {
+    ...graph,
+    nodes: [
+      ...graph.nodes,
+      {
+        id: 'char-empty',
+        type: 'character',
+        position: { x: 300, y: 320 },
+        data: {
+          title: '@新角色',
+          characterMode: 'create',
+          characterName: '新角色',
+          prompt: '',
+        },
+      },
+    ],
+    edges: [
+      ...graph.edges,
+      { id: 'e-inherit', source: 'txt-bio', target: 'char-empty' },
+    ],
+  };
+  const emptyCharDesc = buildCanvasNodeTaskDescriptor(inheritedGraph, 'char-empty');
+  assert.ok('kind' in emptyCharDesc && emptyCharDesc.kind === 'character');
+  assert.match(emptyCharDesc.prompt, /2\.5头身Q版国风军师/);
 
   // Video -> character is rejected
   const badDesc = buildCanvasNodeTaskDescriptor(graph, 'char-unlinked');
@@ -430,4 +467,152 @@ test('character thumbnail cache lookup enriches characters safely', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('withGflowProfileLock serializes same-profile calls, recovers on error, and allows distinct profiles', async () => {
+  const events: string[] = [];
+  const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const p1 = withGflowProfileLock('test-prof-a', async () => {
+    events.push('a1-start');
+    await delay(25);
+    events.push('a1-end');
+    return 'a1';
+  });
+
+  const p2 = withGflowProfileLock('test-prof-a', async () => {
+    events.push('a2-start');
+    throw new Error('boom');
+  }).catch((err: Error) => err.message);
+
+  const p3 = withGflowProfileLock('TEST-PROF-A', async () => {
+    events.push('a3-start');
+    await delay(10);
+    events.push('a3-end');
+    return 'a3';
+  });
+
+  let bStartedDuringA1 = false;
+  const pb = withGflowProfileLock('test-prof-b', async () => {
+    bStartedDuringA1 = events.includes('a1-start') && !events.includes('a1-end');
+    await delay(5);
+    return 'b';
+  });
+
+  const [r1, r2, r3, rb] = await Promise.all([p1, p2, p3, pb]);
+  assert.equal(r1, 'a1');
+  assert.equal(r2, 'boom');
+  assert.equal(r3, 'a3');
+  assert.equal(rb, 'b');
+  assert.equal(bStartedDuringA1, true);
+  assert.deepEqual(events, [
+    'a1-start',
+    'a1-end',
+    'a2-start',
+    'a3-start',
+    'a3-end',
+  ]);
+});
+
+test('isGflowProfileLockedError and retryOnProfileLock handle transient locks only', async () => {
+  assert.equal(
+    isGflowProfileLockedError(
+      'Profile locked: profile /tmp/p is locked (already held in this process)'
+    ),
+    true
+  );
+  assert.equal(isGflowProfileLockedError('invalid prompt'), false);
+
+  let lockAttempts = 0;
+  const ok = await retryOnProfileLock(
+    async () => {
+      lockAttempts += 1;
+      if (lockAttempts < 3) {
+        throw new Error(
+          'Profile locked: profile /tmp/p is locked (already held in this process)'
+        );
+      }
+      return 'recovered';
+    },
+    { maxAttempts: 4, delaysMs: [5, 5, 5] }
+  );
+  assert.equal(ok, 'recovered');
+  assert.equal(lockAttempts, 3);
+
+  let nonLockAttempts = 0;
+  await assert.rejects(
+    () =>
+      retryOnProfileLock(
+        async () => {
+          nonLockAttempts += 1;
+          throw new Error('bad request');
+        },
+        { maxAttempts: 4, delaysMs: [5, 5, 5] }
+      ),
+    /bad request/
+  );
+  assert.equal(nonLockAttempts, 1);
+});
+
+test('buildGflowCliEnv provides default lease wait and agent-centric composer flags', () => {
+  const prevWait = process.env.GFLOW_CLI_LEASE_WAIT_SECONDS;
+  const prevComposer = process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER;
+  try {
+    delete process.env.GFLOW_CLI_LEASE_WAIT_SECONDS;
+    delete process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER;
+    const env = buildGflowCliEnv();
+    assert.equal(env.GFLOW_CLI_LEASE_WAIT_SECONDS, '120');
+    assert.equal(env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER, '1');
+  } finally {
+    if (prevWait === undefined) delete process.env.GFLOW_CLI_LEASE_WAIT_SECONDS;
+    else process.env.GFLOW_CLI_LEASE_WAIT_SECONDS = prevWait;
+    if (prevComposer === undefined) delete process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER;
+    else process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER = prevComposer;
+  }
+});
+
+test('character async tasks transition cleanly across completed, failed, and canceled states', async () => {
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  const okTask = startCharacterAsyncTask(async ({ setStatusMessage }) => {
+    setStatusMessage('checking');
+    await sleep(10);
+    return {
+      entityId: 'ent-ok',
+      displayName: '测试角',
+      voice: null,
+      personality: null,
+      thumbnailMediaId: null,
+      workflowIds: [],
+    };
+  });
+  assert.equal(pollCharacterAsyncTask(okTask.taskId)?.status, 'running');
+  await sleep(30);
+  const done = pollCharacterAsyncTask(okTask.taskId);
+  assert.equal(done?.status, 'completed');
+  assert.equal(done?.character?.entityId, 'ent-ok');
+
+  const failTask = startCharacterAsyncTask(async () => {
+    await sleep(10);
+    throw new Error('create failed');
+  });
+  await sleep(30);
+  const failed = pollCharacterAsyncTask(failTask.taskId);
+  assert.equal(failed?.status, 'failed');
+  assert.match(failed?.error || '', /create failed/);
+
+  const cancelTask = startCharacterAsyncTask(async () => {
+    await sleep(40);
+    return {
+      entityId: 'ent-cancel',
+      displayName: '取消角',
+      voice: null,
+      personality: null,
+      thumbnailMediaId: null,
+      workflowIds: [],
+    };
+  });
+  assert.equal(cancelCharacterAsyncTask(cancelTask.taskId), true);
+  await sleep(60);
+  assert.equal(pollCharacterAsyncTask(cancelTask.taskId)?.status, 'canceled');
 });

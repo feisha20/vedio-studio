@@ -1,3 +1,6 @@
+import http from 'node:http';
+import https from 'node:https';
+
 import { extractGflowErrorMessage } from '@/lib/gflow/types';
 
 export interface McpToolCallResult<T = Record<string, unknown>> {
@@ -136,6 +139,76 @@ export class GflowMcpHttpClient {
     return headers;
   }
 
+  private postRawLong(
+    bodyStr: string,
+    headers: Record<string, string>,
+    timeoutMs: number
+  ): Promise<{
+    ok: boolean;
+    status: number;
+    statusText: string;
+    mcpSessionId: string | null;
+    contentType: string;
+    text: string;
+  }> {
+    return new Promise((resolve, reject) => {
+      const target = new URL(this.url);
+      const isHttps = target.protocol === 'https:';
+      const req = (isHttps ? https : http).request(
+        {
+          protocol: target.protocol,
+          hostname: target.hostname,
+          port: target.port || (isHttps ? 443 : 80),
+          path: `${target.pathname}${target.search}`,
+          method: 'POST',
+          headers: {
+            ...headers,
+            'Content-Length': String(Buffer.byteLength(bodyStr, 'utf8')),
+          },
+        },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (chunk: Buffer | string) => {
+            chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+          });
+          res.on('end', () => {
+            const status = res.statusCode ?? 0;
+            const rawSid = res.headers['mcp-session-id'];
+            const mcpSessionId = Array.isArray(rawSid)
+              ? rawSid[0] || null
+              : typeof rawSid === 'string'
+                ? rawSid
+                : null;
+            const rawCt = res.headers['content-type'];
+            const contentType = Array.isArray(rawCt)
+              ? rawCt.join('; ')
+              : typeof rawCt === 'string'
+                ? rawCt
+                : '';
+            resolve({
+              ok: status >= 200 && status < 300,
+              status,
+              statusText: res.statusMessage || '',
+              mcpSessionId,
+              contentType,
+              text: Buffer.concat(chunks).toString('utf8'),
+            });
+          });
+          res.on('error', reject);
+        }
+      );
+
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(
+          new Error(`MCP request timed out after ${Math.round(timeoutMs / 1000)}s`)
+        );
+      });
+      req.on('error', reject);
+      req.write(bodyStr);
+      req.end();
+    });
+  }
+
   private async postJsonRpc(
     body: Record<string, unknown>,
     {
@@ -143,13 +216,40 @@ export class GflowMcpHttpClient {
       includeSession = true,
     }: { timeoutMs?: number; includeSession?: boolean } = {}
   ): Promise<{ response: Response; json: JsonRpcResponse }> {
+    const bodyStr = JSON.stringify(body);
+    const headers = this.buildHeaders(includeSession);
+
+    // Node undici fetch enforces a ~300s default headersTimeout; use node:http/https for long calls.
+    if (timeoutMs > 240_000) {
+      const raw = await this.postRawLong(bodyStr, headers, timeoutMs);
+      if (raw.mcpSessionId) {
+        this.sessionId = raw.mcpSessionId;
+      }
+      if (raw.status === 202 || raw.status === 204) {
+        return { response: new Response(null, { status: raw.status }), json: {} };
+      }
+      if (!raw.ok) {
+        throw new Error(
+          `MCP HTTP ${raw.status}: ${raw.text.slice(0, 300) || raw.statusText}`
+        );
+      }
+      const json = parseSseOrJson(raw.text, raw.contentType);
+      return {
+        response: new Response(raw.text, {
+          status: raw.status,
+          headers: raw.contentType ? { 'content-type': raw.contentType } : undefined,
+        }),
+        json,
+      };
+    }
+
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(this.url, {
         method: 'POST',
-        headers: this.buildHeaders(includeSession),
-        body: JSON.stringify(body),
+        headers,
+        body: bodyStr,
         signal: controller.signal,
       });
 

@@ -28,6 +28,7 @@ import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 export interface StudioNodeRuntimeData extends Record<string, unknown> {
   nodeData: CanvasNodeData;
   isExecuting: boolean;
+  isHighlighted?: boolean;
   onRunNode: (nodeId: string) => void;
   onCancelNode: (nodeId: string) => void;
   onPreviewMedia: (media: {
@@ -78,12 +79,14 @@ export const StudioNodeCard = memo(function StudioNodeCard({
 
   return (
     <div
-      className={`studio-node-card group w-[272px] rounded-xl border bg-white text-slate-900 transition-shadow ${
-        selected
-          ? 'border-indigo-500 ring-2 ring-indigo-500/20 shadow-md'
-          : isError
-            ? 'border-red-300 shadow-xs'
-            : 'border-slate-200 shadow-xs hover:border-slate-300 hover:shadow-sm'
+      className={`studio-node-card group w-[272px] rounded-xl border bg-white text-slate-900 transition-all duration-300 ${
+        runtime.isHighlighted
+          ? 'border-indigo-500 ring-4 ring-indigo-400/35 shadow-lg'
+          : selected
+            ? 'border-indigo-500 ring-2 ring-indigo-500/20 shadow-md'
+            : isError
+              ? 'border-red-300 shadow-xs'
+              : 'border-slate-200 shadow-xs hover:border-slate-300 hover:shadow-sm'
       }`}
     >
       {nodeData.nodeType !== 'note' ? (

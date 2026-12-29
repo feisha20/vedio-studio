@@ -9,9 +9,10 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const includeCredits = url.searchParams.get('includeCredits') === '1';
+    const force = url.searchParams.get('force') === '1' || includeCredits;
     const settings = await readProviderSettingsFromCookie();
     const client = new GflowClient(settings);
-    const status = await client.getStatus(includeCredits);
+    const status = await client.getStatus(includeCredits, { force });
     return respData({ status });
   } catch (error) {
     return respErr(

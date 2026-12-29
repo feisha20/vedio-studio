@@ -15,6 +15,12 @@ import { GflowClient } from '@/lib/gflow/client';
 import { DEFAULT_PROVIDER_SETTINGS } from '@/lib/provider-settings';
 import { importLocalFileIntoMediaDir } from '@/lib/storage/local';
 import type { ProviderSettings } from '@/lib/types';
+import { computePipelineExecutionPlan } from '@/shared/lib/canvas/pipeline';
+import {
+  buildStoryboardCanvasSubgraph,
+  buildStoryboardSystemPrompt,
+  parseStoryboardPlanJson,
+} from '@/shared/lib/canvas/storyboard';
 import {
   createDefaultCanvasNodeData,
   type CanvasNodeData,
@@ -799,6 +805,159 @@ export const STUDIO_MCP_TOOLS: StudioToolDefinition[] = [
         conversationId: result.conversationId,
         durationSeconds: result.durationSeconds,
         usage: result.usage,
+      };
+    },
+  },
+  {
+    name: 'studio_plan_pipeline',
+    description:
+      'Compute a deterministic topological execution plan (Run All / Pending / Downstream) for a canvas, including credit cap estimates.',
+    inputSchema: {
+      canvasId: z.string().min(1),
+      mode: z
+        .enum(['all', 'pending', 'downstream', 'downstream_pending'])
+        .optional(),
+      startNodeId: z.string().optional(),
+    },
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+        mode: {
+          type: 'string',
+          enum: ['all', 'pending', 'downstream', 'downstream_pending'],
+        },
+        startNodeId: { type: 'string' },
+      },
+      required: ['canvasId'],
+    },
+    handler: async (args) => {
+      const canvasId = String(args.canvasId || '').trim();
+      const canvas = await findLocalCanvasDocumentById(canvasId);
+      if (!canvas) {
+        throw new Error(`Canvas not found: ${canvasId}`);
+      }
+      const plan = computePipelineExecutionPlan(canvas.graph, {
+        mode:
+          args.mode === 'all' ||
+          args.mode === 'pending' ||
+          args.mode === 'downstream' ||
+          args.mode === 'downstream_pending'
+            ? args.mode
+            : 'pending',
+        startNodeId:
+          typeof args.startNodeId === 'string' ? args.startNodeId : null,
+      });
+      return { canvasId, ...plan };
+    },
+  },
+  {
+    name: 'studio_expand_storyboard',
+    description:
+      'Use local Antigravity CLI (0 credits) to break a story idea into structured characters, keyframe images, video shots, voiceover, and FFmpeg assembly nodes on a canvas.',
+    inputSchema: {
+      canvasId: z.string().min(1),
+      idea: z.string().min(1),
+      shotCount: z.number().min(2).max(8).optional(),
+      aspectRatio: z.enum(['16:9', '9:16']).optional(),
+      stylePreset: z.string().optional(),
+      videoModel: z.string().optional(),
+      voice: z.string().optional(),
+      includeCharacters: z.boolean().optional(),
+      includeVoiceover: z.boolean().optional(),
+    },
+    jsonSchema: {
+      type: 'object',
+      properties: {
+        canvasId: { type: 'string' },
+        idea: { type: 'string' },
+        shotCount: { type: 'number' },
+        aspectRatio: { type: 'string', enum: ['16:9', '9:16'] },
+        stylePreset: { type: 'string' },
+        videoModel: { type: 'string' },
+        voice: { type: 'string' },
+        includeCharacters: { type: 'boolean' },
+        includeVoiceover: { type: 'boolean' },
+      },
+      required: ['canvasId', 'idea'],
+    },
+    handler: async (args, settings) => {
+      const canvasId = String(args.canvasId || '').trim();
+      const canvas = await findLocalCanvasDocumentById(canvasId);
+      if (!canvas) {
+        throw new Error(`Canvas not found: ${canvasId}`);
+      }
+      const effective = getEffectiveSettings(settings);
+      const client = new GflowClient(effective);
+      const existingCharacters = canvas.flowProjectId
+        ? await client
+            .listCharacters(canvas.flowProjectId, { useCache: true })
+            .catch(() => [])
+        : [];
+      const shotCount = Math.max(
+        2,
+        Math.min(8, Math.round(Number(args.shotCount || 5)))
+      );
+      const aspectRatio: '16:9' | '9:16' =
+        args.aspectRatio === '9:16' ? '9:16' : '16:9';
+      const prompt = buildStoryboardSystemPrompt({
+        idea: String(args.idea || ''),
+        shotCount,
+        aspectRatio,
+        stylePreset:
+          typeof args.stylePreset === 'string' ? args.stylePreset : '',
+        existingCharacters,
+      });
+      const model = normalizeAgyModelForExecution('', effective.agyDefaultModel);
+      const ai = await runAgyPrintSync({
+        cliPath: effective.agyCliPath,
+        prompt,
+        model,
+        timeoutSec: Math.max(effective.agyTimeoutSec || 180, 180),
+      });
+      const plan = parseStoryboardPlanJson(ai.text, {
+        aspectRatio,
+        videoModel:
+          typeof args.videoModel === 'string'
+            ? args.videoModel
+            : 'gflow-omni-1.2-flash',
+        voice:
+          typeof args.voice === 'string' ? args.voice : 'zh-CN-YunjianNeural',
+        existingCharacters,
+      });
+
+      const maxY =
+        canvas.graph.nodes.length > 0
+          ? Math.max(...canvas.graph.nodes.map((n) => n.position.y)) + 320
+          : 60;
+      const sub = buildStoryboardCanvasSubgraph(plan, {
+        anchorX: 60,
+        anchorY: maxY,
+        flowProjectId: canvas.flowProjectId,
+        existingCharacters,
+        includeCharacters: args.includeCharacters !== false,
+        includeVoiceover: args.includeVoiceover !== false,
+      });
+
+      const updated = await updateLocalCanvasDocumentGraph({
+        id: canvasId,
+        revision: canvas.revision,
+        graph: {
+          ...canvas.graph,
+          nodes: [...canvas.graph.nodes, ...sub.nodes],
+          edges: [...canvas.graph.edges, ...sub.edges],
+        },
+      });
+      if (!updated || !updated.ok) {
+        throw new Error('Failed to save storyboard nodes (revision conflict).');
+      }
+
+      return {
+        plan,
+        createdNodeIds: sub.createdNodeIds,
+        edgeCount: sub.edges.length,
+        totalDurationSec: sub.totalDurationSec,
+        revision: updated.canvas.revision,
       };
     },
   },

@@ -1,5 +1,5 @@
 import { cliSyncProjectsBestEffort } from '@/lib/gflow/cli-client';
-import { GflowClient } from '@/lib/gflow/client';
+import { GflowClient, withGflowProfileLock } from '@/lib/gflow/client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import { respData, respErr } from '@/shared/lib/resp';
 import { updateLocalCanvasDocumentMeta } from '@/shared/models/local-canvas-store';
@@ -15,7 +15,9 @@ export async function GET(request: Request) {
     const client = new GflowClient(settings);
 
     const syncResult = refresh
-      ? await cliSyncProjectsBestEffort(client.config)
+      ? await withGflowProfileLock(client.config.profile, () =>
+          cliSyncProjectsBestEffort(client.config)
+        )
       : { synced: false, added: 0, updated: 0, remoteCount: 0, note: undefined };
 
     const projects = await client.listProjects();

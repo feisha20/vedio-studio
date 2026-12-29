@@ -6,6 +6,7 @@ import {
   AudioLines,
   Copy,
   Download,
+  FastForward,
   FileText,
   Image as ImageIcon,
   LoaderCircle,
@@ -99,6 +100,11 @@ interface StudioInspectorProps {
   flowProjectId?: string | null;
   flowProjectTitle: string | null;
   onRefreshCharacters?: (syncThumbnails?: boolean) => void;
+  downstreamCount?: number;
+  isPipelineRunning?: boolean;
+  onRunDownstream?: (nodeId: string) => void;
+  onOpenStoryboardForNode?: (nodeId: string, initialText: string) => void;
+  onOpenStoryboardDialog?: () => void;
   isExecuting: boolean;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -151,6 +157,11 @@ export function StudioInspector({
   flowProjectId,
   flowProjectTitle,
   onRefreshCharacters,
+  downstreamCount = 0,
+  isPipelineRunning = false,
+  onRunDownstream,
+  onOpenStoryboardForNode,
+  onOpenStoryboardDialog,
   isExecuting,
   onUpdateNode,
   onDeleteNode,
@@ -204,6 +215,26 @@ export function StudioInspector({
               </span>
             </div>
           </div>
+
+          {onOpenStoryboardDialog ? (
+            <button
+              type="button"
+              onClick={onOpenStoryboardDialog}
+              className="flex w-full items-start gap-2.5 rounded-lg border border-indigo-200 bg-gradient-to-br from-indigo-50/90 to-violet-50/70 p-2.5 text-left transition hover:border-indigo-300 hover:shadow-xs"
+            >
+              <span className="mt-0.5 inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-indigo-600 text-white shadow-xs">
+                <Sparkles className="size-3.5" aria-hidden="true" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-xs font-semibold text-indigo-950">
+                  打开 AI 导演对话建流
+                </span>
+                <span className="mt-0.5 block text-[10px] leading-4 text-indigo-700/80">
+                  左侧对话实时操控画布：拆镜、建角、改参数、整理并顺跑
+                </span>
+              </span>
+            </button>
+          ) : null}
 
           <div className="space-y-2">
             <h2 className="text-[11px] font-semibold tracking-wide text-slate-500 uppercase">
@@ -545,6 +576,23 @@ export function StudioInspector({
               placeholder="写下镜头要求、风格参考、禁止项等…"
               className="studio-scroll min-h-[180px] resize-y border-amber-200 bg-amber-50/40 text-xs leading-5 text-slate-900 placeholder:text-slate-400"
             />
+            {onOpenStoryboardForNode ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  onOpenStoryboardForNode(
+                    selectedNodeId,
+                    noteHtmlToText(selectedNodeData.noteHtml)
+                  )
+                }
+                className="h-8 w-full gap-1.5 border-indigo-200 bg-indigo-50/70 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                交给 AI 实时拆解为分镜
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
@@ -747,6 +795,24 @@ export function StudioInspector({
                 className="studio-scroll min-h-[120px] border-slate-300 bg-slate-50 text-xs leading-5 text-slate-900"
               />
             </div>
+            {onOpenStoryboardForNode ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() =>
+                  onOpenStoryboardForNode(
+                    selectedNodeId,
+                    selectedNodeData.plainText.trim() ||
+                      selectedNodeData.prompt.trim()
+                  )
+                }
+                className="h-8 w-full gap-1.5 border-indigo-200 bg-indigo-50/70 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+              >
+                <Sparkles className="size-3.5" aria-hidden="true" />
+                交给 AI 实时拆解为分镜
+              </Button>
+            ) : null}
           </div>
         ) : null}
 
@@ -1881,40 +1947,57 @@ export function StudioInspector({
       </div>
 
       {/* Sticky Footer Action Bar */}
-      {selectedNodeData.nodeType !== 'note' ? (
-        <div className="shrink-0 border-t border-slate-200 bg-slate-50 p-3">
-          {isRunning ? (
-            <div className="space-y-2">
-              <Progress
-                value={selectedNodeData.status === 'queued' ? 35 : 70}
-                className="h-1.5 bg-slate-200 [&>[data-slot=progress-indicator]]:bg-indigo-600"
-              />
+      {selectedNodeData.nodeType !== 'note' ||
+      (onRunDownstream && downstreamCount > 0) ? (
+        <div className="shrink-0 space-y-1.5 border-t border-slate-200 bg-slate-50 p-3">
+          {selectedNodeData.nodeType !== 'note' ? (
+            isRunning ? (
+              <div className="space-y-2">
+                <Progress
+                  value={selectedNodeData.status === 'queued' ? 35 : 70}
+                  className="h-1.5 bg-slate-200 [&>[data-slot=progress-indicator]]:bg-indigo-600"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onCancelNode(selectedNodeId)}
+                  className="h-9 w-full border-red-300 bg-white text-xs font-medium text-red-700 hover:bg-red-50"
+                >
+                  <Square className="size-3.5 fill-current" aria-hidden="true" />
+                  取消当前运行
+                </Button>
+              </div>
+            ) : (
               <Button
                 type="button"
-                variant="outline"
-                size="sm"
-                onClick={() => onCancelNode(selectedNodeId)}
-                className="h-9 w-full border-red-300 bg-white text-xs font-medium text-red-700 hover:bg-red-50"
+                onClick={() => onRunNode(selectedNodeId)}
+                className="h-9 w-full justify-between bg-indigo-600 px-3 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
               >
-                <Square className="size-3.5 fill-current" aria-hidden="true" />
-                取消当前运行
+                <span className="inline-flex items-center gap-1.5">
+                  <Sparkles className="size-3.5" aria-hidden="true" />
+                  {runButtonLabel}
+                </span>
+                <kbd className="rounded bg-indigo-500/50 px-1.5 py-0.5 font-mono text-[10px] font-normal text-white">
+                  ⌘↵
+                </kbd>
               </Button>
-            </div>
-          ) : (
+            )
+          ) : null}
+
+          {onRunDownstream && downstreamCount > 0 && !isRunning ? (
             <Button
               type="button"
-              onClick={() => onRunNode(selectedNodeId)}
-              className="h-9 w-full justify-between bg-indigo-600 px-3 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700"
+              size="sm"
+              variant="outline"
+              disabled={isPipelineRunning}
+              onClick={() => onRunDownstream(selectedNodeId)}
+              className="h-7 w-full gap-1.5 border-slate-300 bg-white text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700"
             >
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="size-3.5" aria-hidden="true" />
-                {runButtonLabel}
-              </span>
-              <kbd className="rounded bg-indigo-500/50 px-1.5 py-0.5 font-mono text-[10px] font-normal text-white">
-                ⌘↵
-              </kbd>
+              <FastForward className="size-3" aria-hidden="true" />
+              顺跑此节点及下游（{downstreamCount} 个）
             </Button>
-          )}
+          ) : null}
         </div>
       ) : null}
     </aside>

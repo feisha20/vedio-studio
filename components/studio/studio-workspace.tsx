@@ -35,6 +35,7 @@ import {
   Maximize2,
   Minus,
   Plus,
+  Sparkles,
   StickyNote,
   UserRound,
   Video,
@@ -42,13 +43,29 @@ import {
 } from 'lucide-react';
 import { toast } from 'sonner';
 
+import { StudioAiPanel } from '@/components/studio/studio-ai-panel';
 import { StudioInspector } from '@/components/studio/studio-inspector';
+import {
+  StudioQueuePanel,
+  type QueueRunStatus,
+  type StudioQueueItem,
+} from '@/components/studio/studio-queue-panel';
 import {
   autoLayoutCanvasGraph,
   computeUpstreamInputBadges,
   NODE_TYPE_META,
   toSerializableGraph,
 } from '@/components/studio/studio-helpers';
+import {
+  applyCanvasAgentActions,
+  type CanvasAgentAction,
+  type CanvasAgentActionSummary,
+} from '@/shared/lib/canvas/agent-actions';
+import {
+  computePipelineExecutionPlan,
+  countDownstreamRunnableNodes,
+  type PipelineRunMode,
+} from '@/shared/lib/canvas/pipeline';
 import {
   StudioNodeCard,
   type StudioNodeRuntimeData,
@@ -73,6 +90,7 @@ import {
   type CanvasNodePatch,
   type CanvasNodeType,
   type SerializedCanvasEdge,
+  type SerializedCanvasGraph,
   type SerializedCanvasNode,
 } from '@/shared/lib/canvas/types';
 
@@ -188,6 +206,19 @@ function StudioWorkspaceInner({
     seq: number;
     syncThumbnails?: boolean;
   }>({ seq: 0 });
+  const [aiPanelOpen, setAiPanelOpen] = useState(true);
+  const [aiQueuedPrompt, setAiQueuedPrompt] = useState<{
+    id: number;
+    text: string;
+    autoSend?: boolean;
+  } | null>(null);
+  const [highlightedNodeIds, setHighlightedNodeIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [queueStatus, setQueueStatus] = useState<QueueRunStatus>('idle');
+  const [queueItems, setQueueItems] = useState<StudioQueueItem[]>([]);
+  const [queueIndex, setQueueIndex] = useState(0);
   const [agyModels, setAgyModels] = useState<AgyModelInfo[]>([]);
   const [agyAvailable, setAgyAvailable] = useState(false);
   const [agyDefaultModel, setAgyDefaultModel] = useState(
@@ -229,6 +260,14 @@ function StudioWorkspaceInner({
   const saveInFlightRef = useRef<Promise<boolean> | null>(null);
   const pollTimersRef = useRef<Record<string, ReturnType<typeof setInterval>>>({});
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const queueItemsRef = useRef<StudioQueueItem[]>([]);
+  const queueCancelRef = useRef(false);
+  const queuePauseRef = useRef(false);
+  const queueActiveRunRef = useRef<{ nodeId: string; runId: string } | null>(null);
+
+  useEffect(() => {
+    queueItemsRef.current = queueItems;
+  }, [queueItems]);
 
   const [historyPast, setHistoryPast] = useState<HistorySnapshot[]>([]);
   const [historyFuture, setHistoryFuture] = useState<HistorySnapshot[]>([]);
@@ -583,6 +622,424 @@ function StudioWorkspaceInner({
     [applyNodePatchLocal, initialCanvas.id]
   );
 
+  const pendingPipelinePlan = useMemo(
+    () =>
+      computePipelineExecutionPlan(toSerializableGraph(rawNodes, rawEdges), {
+        mode: 'pending',
+      }),
+    [rawEdges, rawNodes]
+  );
+
+  const selectedDownstreamCount = useMemo(
+    () =>
+      selectedNodeId
+        ? countDownstreamRunnableNodes(
+            toSerializableGraph(rawNodes, rawEdges),
+            selectedNodeId
+          )
+        : 0,
+    [rawEdges, rawNodes, selectedNodeId]
+  );
+
+  const executeSingleNodeAndWait = useCallback(
+    async (
+      nodeId: string
+    ): Promise<{ ok: boolean; error?: string; canceled?: boolean }> => {
+      const target = rawNodesRef.current.find((n) => n.id === nodeId);
+      if (!target || target.type === 'note') {
+        return { ok: true };
+      }
+
+      setExecutingNodeIds((prev) => ({ ...prev, [nodeId]: true }));
+      applyNodePatchLocal({
+        nodeId,
+        status: 'running',
+        errorMessage: null,
+      });
+
+      try {
+        const res = await fetch(
+          `/api/canvas/${initialCanvas.id}/nodes/${nodeId}/execute`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              revision: revisionRef.current,
+              triggerType: 'manual',
+            }),
+          }
+        );
+        const json = await res.json();
+        if (!res.ok || json.code !== 0) {
+          throw new Error(json.message || '执行失败');
+        }
+
+        const { run, nodePatch, revision } = json.data || {};
+        if (typeof revision === 'number') {
+          revisionRef.current = revision;
+        }
+        if (nodePatch) {
+          applyNodePatchLocal(nodePatch as CanvasNodePatch);
+        }
+
+        let currentRun = run;
+        if (currentRun?.status === 'running' && currentRun?.id) {
+          queueActiveRunRef.current = { nodeId, runId: currentRun.id };
+          while (
+            currentRun?.status === 'running' ||
+            currentRun?.status === 'pending'
+          ) {
+            if (queueCancelRef.current) {
+              await fetch(
+                `/api/canvas/${initialCanvas.id}/runs/${currentRun.id}/cancel`,
+                { method: 'POST' }
+              ).catch(() => undefined);
+              queueActiveRunRef.current = null;
+              applyNodePatchLocal({
+                nodeId,
+                status: 'idle',
+                errorMessage: null,
+              });
+              return { ok: false, canceled: true };
+            }
+            await new Promise((r) => setTimeout(r, 3000));
+            if (queueCancelRef.current) continue;
+
+            const pollRes = await fetch(
+              `/api/canvas/${initialCanvas.id}/runs/${currentRun.id}`,
+              { cache: 'no-store' }
+            );
+            const pollJson = await pollRes.json();
+            if (!pollRes.ok || pollJson.code !== 0) continue;
+            const polled = pollJson.data || {};
+            if (typeof polled.revision === 'number') {
+              revisionRef.current = polled.revision;
+            }
+            if (polled.nodePatch) {
+              applyNodePatchLocal(polled.nodePatch as CanvasNodePatch);
+            }
+            currentRun = polled.run;
+          }
+          queueActiveRunRef.current = null;
+        }
+
+        if (currentRun?.status === 'success') {
+          if (target.type === 'character') {
+            setCharRefreshReq((r) => ({ seq: r.seq + 1 }));
+          }
+          return { ok: true };
+        }
+        if (currentRun?.status === 'canceled') {
+          return { ok: false, canceled: true };
+        }
+        return {
+          ok: false,
+          error: currentRun?.errorMessage || '节点执行失败',
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : '节点执行失败';
+        applyNodePatchLocal({
+          nodeId,
+          status: 'error',
+          errorMessage: message,
+        });
+        return { ok: false, error: message };
+      } finally {
+        setExecutingNodeIds((prev) => {
+          const next = { ...prev };
+          delete next[nodeId];
+          return next;
+        });
+        queueActiveRunRef.current = null;
+      }
+    },
+    [applyNodePatchLocal, initialCanvas.id]
+  );
+
+  const runQueueFromIndex = useCallback(
+    async (initialItems: StudioQueueItem[], startIdx: number) => {
+      queueCancelRef.current = false;
+      queuePauseRef.current = false;
+      setQueueStatus('running');
+      setQueueOpen(true);
+
+      const saved = await persistGraph();
+      if (!saved) {
+        setQueueStatus('error');
+        toast.error('保存画布失败，无法启动顺跑队列');
+        return;
+      }
+
+      let items = [...initialItems];
+      setQueueItems(items);
+
+      for (let i = startIdx; i < items.length; i++) {
+        if (queueCancelRef.current) {
+          items = items.map((it, idx) =>
+            idx >= i && it.status === 'pending'
+              ? { ...it, status: 'canceled' }
+              : it
+          );
+          setQueueItems(items);
+          setQueueStatus('idle');
+          toast.info('已停止顺跑队列');
+          return;
+        }
+
+        if (queuePauseRef.current) {
+          setQueueIndex(i);
+          setQueueStatus('paused');
+          toast.info('已暂停顺跑队列');
+          return;
+        }
+
+        if (items[i].status === 'skipped' || items[i].status === 'success') {
+          continue;
+        }
+
+        setQueueIndex(i);
+        items = items.map((it, idx) =>
+          idx === i ? { ...it, status: 'running', errorMessage: undefined } : it
+        );
+        setQueueItems(items);
+
+        const res = await executeSingleNodeAndWait(items[i].nodeId);
+        if (res.canceled || queueCancelRef.current) {
+          items = items.map((it, idx) =>
+            idx === i || (idx > i && it.status === 'pending')
+              ? { ...it, status: 'canceled' }
+              : it
+          );
+          setQueueItems(items);
+          setQueueStatus('idle');
+          return;
+        }
+
+        if (!res.ok) {
+          items = items.map((it, idx) =>
+            idx === i
+              ? { ...it, status: 'failed', errorMessage: res.error }
+              : it
+          );
+          setQueueItems(items);
+          setQueueStatus('error');
+          toast.error(`顺跑暂停：${items[i].title} 失败`);
+          return;
+        }
+
+        items = items.map((it, idx) =>
+          idx === i ? { ...it, status: 'success', errorMessage: undefined } : it
+        );
+        setQueueItems(items);
+      }
+
+      setQueueStatus('completed');
+      toast.success('一键顺跑队列全部完成！');
+    },
+    [executeSingleNodeAndWait, persistGraph]
+  );
+
+  const handleStartPipeline = useCallback(
+    (
+      mode: PipelineRunMode,
+      startNodeId?: string | null,
+      graphOverride?: SerializedCanvasGraph
+    ) => {
+      if (queueStatus === 'running') {
+        setQueueOpen(true);
+        toast.info('当前已有顺跑任务正在执行');
+        return;
+      }
+      const graph =
+        graphOverride ||
+        toSerializableGraph(rawNodesRef.current, rawEdgesRef.current);
+      const plan = computePipelineExecutionPlan(graph, {
+        mode,
+        startNodeId: startNodeId || null,
+      });
+      if (plan.hasCycle) {
+        toast.error('画布存在循环连线，请先解除环路再顺跑');
+        return;
+      }
+      if (plan.totalRunnable === 0) {
+        toast.info('当前没有需要执行的待完成节点');
+        return;
+      }
+      const items: StudioQueueItem[] = plan.items.map((it) => ({
+        nodeId: it.nodeId,
+        nodeType: it.nodeType,
+        title: it.title,
+        status: it.skipped ? 'skipped' : 'pending',
+        skipReason: it.skipReason,
+        estimatedMaxCredits: it.estimatedMaxCredits,
+      }));
+      void runQueueFromIndex(items, 0);
+    },
+    [queueStatus, runQueueFromIndex]
+  );
+
+  const flashHighlights = useCallback((ids: string[]) => {
+    if (ids.length === 0) return;
+    setHighlightedNodeIds((prev) => {
+      const next = { ...prev };
+      for (const id of ids) next[id] = true;
+      return next;
+    });
+    setTimeout(() => {
+      setHighlightedNodeIds((prev) => {
+        const next = { ...prev };
+        for (const id of ids) delete next[id];
+        return next;
+      });
+    }, 2200);
+  }, []);
+
+  const handleExecuteAgentActions = useCallback(
+    async (
+      actions: CanvasAgentAction[]
+    ): Promise<CanvasAgentActionSummary[]> => {
+      const currGraph = toSerializableGraph(
+        rawNodesRef.current,
+        rawEdgesRef.current,
+        getViewport()
+      );
+      const res = applyCanvasAgentActions(currGraph, actions, {
+        selectedNodeId,
+        flowProjectId,
+        existingCharacters: characters,
+      });
+
+      const didMutate =
+        res.addedNodes.length > 0 ||
+        res.updatedNodeIds.length > 0 ||
+        res.deletedNodeIds.length > 0 ||
+        res.addedEdges.length > 0 ||
+        res.removedEdgeCount > 0 ||
+        res.didAutoLayout;
+
+      if (res.renamedTitle) {
+        const nextTitle = res.renamedTitle.trim();
+        if (nextTitle && nextTitle !== canvasTitle) {
+          void fetch(`/api/canvas/${initialCanvas.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: nextTitle }),
+          })
+            .then((r) => r.json())
+            .then((j) => {
+              if (j.code === 0) setCanvasTitle(nextTitle);
+            })
+            .catch(() => undefined);
+        }
+      }
+
+      if (didMutate) {
+        pushHistory();
+
+        if (res.addedNodes.length >= 3) {
+          // Progressive live rendering: reveal new nodes & edges smoothly on the canvas!
+          const addedIdSet = new Set(res.addedNodes.map((n) => n.id));
+          const baseNodes = res.graph.nodes.filter((n) => !addedIdSet.has(n.id));
+          const baseEdges = res.graph.edges.filter(
+            (e) => !addedIdSet.has(e.source) && !addedIdSet.has(e.target)
+          );
+          let progressiveNodes = [...baseNodes];
+          const presentIds = new Set(progressiveNodes.map((n) => n.id));
+
+          setRawNodes(progressiveNodes);
+          setRawEdges(baseEdges);
+          setTimeout(() => {
+            void fitView({ padding: 0.16, maxZoom: 0.92, duration: 260 });
+          }, 80);
+
+          for (const node of res.addedNodes) {
+            await new Promise((r) => setTimeout(r, 85));
+            progressiveNodes = [...progressiveNodes, node];
+            presentIds.add(node.id);
+            const progressiveEdges = res.graph.edges.filter(
+              (e) => presentIds.has(e.source) && presentIds.has(e.target)
+            );
+            setRawNodes(progressiveNodes);
+            setRawEdges(progressiveEdges);
+            flashHighlights([node.id]);
+          }
+          setTimeout(() => {
+            void fitView({ padding: 0.16, maxZoom: 0.92, duration: 300 });
+          }, 120);
+        } else {
+          setRawNodes(res.graph.nodes);
+          setRawEdges(res.graph.edges);
+          flashHighlights([
+            ...res.addedNodes.map((n) => n.id),
+            ...res.updatedNodeIds,
+          ]);
+        }
+
+        rawNodesRef.current = res.graph.nodes;
+        rawEdgesRef.current = res.graph.edges;
+        await persistGraph(res.graph.nodes, res.graph.edges);
+      }
+
+      if (res.focusNodeId) {
+        setSelectedNodeId(res.focusNodeId);
+        setInspectorOpen(true);
+      }
+
+      for (const cmd of res.runCommands) {
+        if (cmd.kind === 'pipeline') {
+          handleStartPipeline(cmd.mode, cmd.startNodeId, res.graph);
+        } else if (cmd.kind === 'nodes' && cmd.nodeIds.length > 0) {
+          const items: StudioQueueItem[] = cmd.nodeIds
+            .map((id) => res.graph.nodes.find((n) => n.id === id))
+            .filter((n): n is SerializedCanvasNode => Boolean(n && n.type !== 'note'))
+            .map((n) => {
+              const d = normalizeCanvasNodeData(n.type, n.data);
+              return {
+                nodeId: n.id,
+                nodeType: n.type,
+                title: d.title || n.id,
+                status: 'pending' as const,
+                estimatedMaxCredits:
+                  d.nodeType === 'video' &&
+                  d.model !== 'gflow-video-assemble' &&
+                  d.referenceMode !== 'video_assemble'
+                    ? d.maxCredits ?? 30
+                    : 0,
+              };
+            });
+          if (items.length > 0) {
+            void runQueueFromIndex(items, 0);
+          }
+        }
+      }
+
+      return res.actionSummaries;
+    },
+    [
+      canvasTitle,
+      characters,
+      fitView,
+      flashHighlights,
+      flowProjectId,
+      getViewport,
+      handleStartPipeline,
+      initialCanvas.id,
+      persistGraph,
+      pushHistory,
+      runQueueFromIndex,
+      selectedNodeId,
+    ]
+  );
+
+  const queueSummary = useMemo(() => {
+    const runnable = queueItems.filter((it) => it.status !== 'skipped');
+    return {
+      status: queueStatus,
+      completed: runnable.filter((it) => it.status === 'success').length,
+      total: runnable.length,
+    };
+  }, [queueItems, queueStatus]);
+
   const handleDeleteEdge = useCallback(
     (edgeId: string) => {
       pushHistory();
@@ -683,6 +1140,14 @@ function StudioWorkspaceInner({
       toast.success(`已将角色 @${ch.displayName} 添加到画布`);
     },
     [flowProjectId, pushHistory, scheduleSave, screenToFlowPosition]
+  );
+
+  const handleProjectBound = useCallback(
+    (pid: string | null, title: string | null) => {
+      setFlowProjectId(pid);
+      setFlowProjectTitle(title);
+    },
+    []
   );
 
   // Backfill character node avatars automatically once project thumbnails arrive.
@@ -863,6 +1328,7 @@ function StudioWorkspaceInner({
         data: {
           nodeData: normalizeCanvasNodeData(n.type, n.data),
           isExecuting: Boolean(executingNodeIds[n.id]),
+          isHighlighted: Boolean(highlightedNodeIds[n.id]),
           onRunNode: (id: string) => void handleRunNode(id),
           onCancelNode: (id: string) => void handleCancelNode(id),
           onPreviewMedia: setLightboxMedia,
@@ -873,6 +1339,7 @@ function StudioWorkspaceInner({
     executingNodeIds,
     handleCancelNode,
     handleRunNode,
+    highlightedNodeIds,
     rawNodes,
     selectedNodeId,
     setRfNodes,
@@ -1030,13 +1497,17 @@ function StudioWorkspaceInner({
         onToggleInspector={() => setInspectorOpen((v) => !v)}
         onExportJson={() => void handleExportJson()}
         onImportJsonClick={() => importInputRef.current?.click()}
-        onProjectBound={(pid, title) => {
-          setFlowProjectId(pid);
-          setFlowProjectTitle(title);
-        }}
+        onProjectBound={handleProjectBound}
         onCharactersChange={setCharacters}
         onAddCharacterToCanvas={handleAddCharacterToCanvas}
         refreshCharactersTrigger={charRefreshReq}
+        pipelineState={queueSummary}
+        pendingCount={pendingPipelinePlan.totalRunnable}
+        pendingEstimatedCredits={pendingPipelinePlan.estimatedMaxCredits}
+        onRunPipeline={(mode) => handleStartPipeline(mode)}
+        onToggleQueuePanel={() => setQueueOpen((v) => !v)}
+        aiPanelOpen={aiPanelOpen}
+        onToggleAiPanel={() => setAiPanelOpen((v) => !v)}
         onSettingsSaved={() => void fetchAgyModels(true)}
       />
 
@@ -1046,6 +1517,23 @@ function StudioWorkspaceInner({
           aria-label="添加节点"
           className="flex w-11 shrink-0 flex-col items-center gap-1 border-r border-slate-200 bg-white py-1.5"
         >
+          <button
+            type="button"
+            aria-label="打开或收起 AI 导演面板"
+            aria-pressed={aiPanelOpen}
+            title="AI 导演对话"
+            onClick={() => setAiPanelOpen((v) => !v)}
+            className={`inline-flex size-7 items-center justify-center rounded-md border transition ${
+              aiPanelOpen
+                ? 'border-indigo-200 bg-indigo-50 text-indigo-700'
+                : 'border-transparent text-indigo-600 hover:border-indigo-200 hover:bg-indigo-50'
+            }`}
+          >
+            <Sparkles className="size-4" aria-hidden="true" />
+          </button>
+
+          <div className="my-1 h-px w-5 bg-slate-200" aria-hidden="true" />
+
           {RAIL_NODE_TYPES.map((type) => {
             const meta = NODE_TYPE_META[type];
             return (
@@ -1074,6 +1562,34 @@ function StudioWorkspaceInner({
             <LayoutGrid className="size-3.5" aria-hidden="true" />
           </button>
         </nav>
+
+        <StudioAiPanel
+          open={aiPanelOpen}
+          canvasId={initialCanvas.id}
+          canvasTitle={canvasTitle}
+          selectedNodeId={selectedNodeId}
+          selectedNodeTitle={selectedNodeData?.title || null}
+          characters={characters}
+          agyModels={agyModels}
+          agyDefaultModel={agyDefaultModel}
+          pendingCount={pendingPipelinePlan.totalRunnable}
+          queuedPrompt={aiQueuedPrompt}
+          getCurrentGraph={() =>
+            toSerializableGraph(
+              rawNodesRef.current,
+              rawEdgesRef.current,
+              getViewport()
+            )
+          }
+          onExecuteActions={handleExecuteAgentActions}
+          onSelectNode={(id) => {
+            setSelectedNodeId(id);
+            setInspectorOpen(true);
+          }}
+          onRunPending={() => handleStartPipeline('pending')}
+          onUndo={handleUndo}
+          onClose={() => setAiPanelOpen(false)}
+        />
 
         {/* Center Light-Mode Canvas */}
         <main className="relative min-w-0 flex-1 bg-[#f4f6f9]">
@@ -1204,6 +1720,46 @@ function StudioWorkspaceInner({
               <MapIcon className="size-3.5" aria-hidden="true" />
             </button>
           </div>
+
+          <StudioQueuePanel
+            open={queueOpen}
+            status={queueStatus}
+            items={queueItems}
+            currentIndex={queueIndex}
+            onClose={() => setQueueOpen(false)}
+            onPause={() => {
+              queuePauseRef.current = true;
+              toast.info('将在当前节点完成后暂停…');
+            }}
+            onResume={() => {
+              void runQueueFromIndex(queueItemsRef.current, queueIndex);
+            }}
+            onRetryCurrent={() => {
+              void runQueueFromIndex(queueItemsRef.current, queueIndex);
+            }}
+            onSkipCurrent={() => {
+              const skippedItems = queueItemsRef.current.map((it, idx) =>
+                idx === queueIndex
+                  ? { ...it, status: 'skipped' as const, skipReason: '已跳过' }
+                  : it
+              );
+              setQueueItems(skippedItems);
+              void runQueueFromIndex(skippedItems, queueIndex + 1);
+            }}
+            onStop={() => {
+              queueCancelRef.current = true;
+              if (queueActiveRunRef.current) {
+                void handleCancelNode(queueActiveRunRef.current.nodeId);
+              } else {
+                setQueueStatus('idle');
+              }
+            }}
+            onRunPending={() => handleStartPipeline('pending')}
+            onSelectNode={(id) => {
+              setSelectedNodeId(id);
+              setInspectorOpen(true);
+            }}
+          />
         </main>
 
         {/* Docked Right Inspector (332px, zero canvas overlap) */}
@@ -1227,6 +1783,29 @@ function StudioWorkspaceInner({
                 syncThumbnails: Boolean(syncThumbnails),
               }))
             }
+            downstreamCount={selectedDownstreamCount}
+            isPipelineRunning={queueStatus === 'running'}
+            onRunDownstream={(id) => handleStartPipeline('downstream', id)}
+            onOpenStoryboardForNode={(id, initialText) => {
+              const node = rawNodesRef.current.find((n) => n.id === id);
+              const title = node
+                ? normalizeCanvasNodeData(node.type, node.data).title
+                : '该节点';
+              setAiPanelOpen(true);
+              setAiQueuedPrompt({
+                id: Date.now(),
+                text: `请基于节点「${title}」（ID: ${id}）的内容拆解为 4 镜头分镜画布（使用 expand_storyboard，sourceNodeId 设为 "${id}"），包含角色、关键帧、视频、旁白和拼接，先不要运行。\n\n${initialText.slice(0, 600)}`,
+                autoSend: true,
+              });
+            }}
+            onOpenStoryboardDialog={() => {
+              setAiPanelOpen(true);
+              setAiQueuedPrompt({
+                id: Date.now(),
+                text: '帮我创作一部 4 镜头的短片，主题是：',
+                autoSend: false,
+              });
+            }}
             isExecuting={Boolean(
               selectedNodeId && executingNodeIds[selectedNodeId]
             )}

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import {
+  buildGflowCliEnv,
   parseLastJsonObject,
   resolveGflowPython,
 } from '@/lib/gflow/cli-client';
@@ -136,11 +137,7 @@ export async function syncProjectCharacterThumbnails(
     const { stdout } = await execFileAsync(pythonBin, args, {
       timeout: 75_000,
       maxBuffer: 4 * 1024 * 1024,
-      env: {
-        ...process.env,
-        GFLOW_CLI_AGENT_CENTRIC_COMPOSER:
-          process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER || '1',
-      },
+      env: buildGflowCliEnv(),
     });
     const parsed = parseLastJsonObject(stdout);
     if (parsed && parsed.status === 'ok' && Array.isArray(parsed.characters)) {

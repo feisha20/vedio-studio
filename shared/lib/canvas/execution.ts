@@ -1004,10 +1004,13 @@ export function buildCanvasCharacterTaskDescriptor(
         }
       : null;
 
-  const prompt = composeCanvasPrompt({
-    prompt: nodeData.prompt,
-    inputs,
-  });
+  const ownPrompt = nodeData.prompt.trim();
+  const prompt = ownPrompt
+    ? ownPrompt
+    : inputs.textInputs
+        .map((item) => item.text.trim())
+        .filter(Boolean)
+        .join('\n');
 
   if (nodeData.characterMode === 'existing') {
     if (!nodeData.entityId && !characterName) {

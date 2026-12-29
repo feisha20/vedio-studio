@@ -33,14 +33,23 @@ import { DEFAULT_PROVIDER_SETTINGS } from '@/lib/provider-settings';
 import type { ProviderSettings } from '@/lib/types';
 
 const CHARACTER_CACHE_TTL_MS = 2 * 60 * 1000;
+const STATUS_CACHE_TTL_MS = 60 * 1000;
 
 interface CharacterCacheEntry {
   characters: GflowCharacter[];
   expiresAt: number;
 }
 
+interface StatusCacheEntry {
+  snapshot: GflowStatusSnapshot;
+  expiresAt: number;
+}
+
 const globalForGflowCharCache = globalThis as typeof globalThis & {
   __gflowCharacterCache?: Map<string, CharacterCacheEntry>;
+  __vedioStudioGflowProfileLocks?: Map<string, Promise<void>>;
+  __vedioStudioGflowStatusCache?: Map<string, StatusCacheEntry>;
+  __vedioStudioGflowStatusInFlight?: Map<string, Promise<GflowStatusSnapshot>>;
 };
 
 function getCharacterCache(): Map<string, CharacterCacheEntry> {
@@ -48,6 +57,87 @@ function getCharacterCache(): Map<string, CharacterCacheEntry> {
     globalForGflowCharCache.__gflowCharacterCache = new Map();
   }
   return globalForGflowCharCache.__gflowCharacterCache;
+}
+
+function getProfileLocks(): Map<string, Promise<void>> {
+  if (!globalForGflowCharCache.__vedioStudioGflowProfileLocks) {
+    globalForGflowCharCache.__vedioStudioGflowProfileLocks = new Map();
+  }
+  return globalForGflowCharCache.__vedioStudioGflowProfileLocks;
+}
+
+function getStatusCache(): Map<string, StatusCacheEntry> {
+  if (!globalForGflowCharCache.__vedioStudioGflowStatusCache) {
+    globalForGflowCharCache.__vedioStudioGflowStatusCache = new Map();
+  }
+  return globalForGflowCharCache.__vedioStudioGflowStatusCache;
+}
+
+function getStatusInFlight(): Map<string, Promise<GflowStatusSnapshot>> {
+  if (!globalForGflowCharCache.__vedioStudioGflowStatusInFlight) {
+    globalForGflowCharCache.__vedioStudioGflowStatusInFlight = new Map();
+  }
+  return globalForGflowCharCache.__vedioStudioGflowStatusInFlight;
+}
+
+export function isGflowProfileLockedError(message: string): boolean {
+  return /profile\s+locked|already\s+held\s+in\s+this\s+process/i.test(message);
+}
+
+/**
+ * Serialize browser-driving gflow operations per profile inside Next.js so
+ * concurrent Studio requests never collide on gflow serve's in-process
+ * ProfileLease (especially gflow_auth_status which is unlocked upstream).
+ * Strictly non-reentrant: call only from top-level entry points.
+ */
+export async function withGflowProfileLock<T>(
+  profile: string | null | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  const key = (profile || 'default').trim().toLowerCase() || 'default';
+  const locks = getProfileLocks();
+  const prev = locks.get(key) || Promise.resolve();
+  let releaseNext!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    releaseNext = resolve;
+  });
+  const tail = prev.then(() => gate, () => gate);
+  locks.set(key, tail);
+
+  await prev.catch(() => undefined);
+  try {
+    return await fn();
+  } finally {
+    releaseNext();
+    if (locks.get(key) === tail) {
+      locks.delete(key);
+    }
+  }
+}
+
+export async function retryOnProfileLock<T>(
+  fn: () => Promise<T>,
+  options?: { maxAttempts?: number; delaysMs?: number[] }
+): Promise<T> {
+  const maxAttempts = Math.max(1, options?.maxAttempts ?? 4);
+  const delaysMs = options?.delaysMs ?? [2500, 5000, 8000];
+  let lastError: unknown;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await fn();
+    } catch (error) {
+      lastError = error;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (!isGflowProfileLockedError(msg) || attempt >= maxAttempts) {
+        throw error;
+      }
+      const delay = delaysMs[Math.min(attempt - 1, delaysMs.length - 1)] ?? 2500;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+
+  throw lastError;
 }
 
 export function invalidateGflowCharacterCache(projectId?: string | null) {
@@ -144,98 +234,186 @@ export class GflowClient {
     return version ? 'cli' : 'none';
   }
 
-  async getStatus(includeCredits = false): Promise<GflowStatusSnapshot> {
-    const [mcpReachable, cliVersion] = await Promise.all([
-      this.mcp.ping(1_500),
-      cliGetVersion(this.config.cliPath),
-    ]);
+  async getStatus(
+    includeCredits = false,
+    options?: { force?: boolean }
+  ): Promise<GflowStatusSnapshot> {
+    const profileKey =
+      (this.config.profile || 'default').trim().toLowerCase() || 'default';
+    const baseKey = `${this.config.transport}|${this.config.mcpUrl}|${profileKey}`;
+    const cacheKey = `${baseKey}|${includeCredits ? '1' : '0'}`;
+    const baseCacheKey = `${baseKey}|0`;
+    const cache = getStatusCache();
+    const inFlight = getStatusInFlight();
 
-    const cliAvailable = Boolean(cliVersion);
-    const activeTransport: 'mcp' | 'cli' | 'none' =
-      this.config.transport === 'mcp'
-        ? mcpReachable
-          ? 'mcp'
-          : 'none'
-        : this.config.transport === 'cli'
-          ? cliAvailable
-            ? 'cli'
-            : 'none'
-          : mcpReachable
-            ? 'mcp'
-            : cliAvailable
-              ? 'cli'
-              : 'none';
-
-    let auth: GflowAuthStatus = {
-      authenticated: false,
-      profile: this.config.profile || null,
-      email: null,
-      credits: null,
-    };
-    let error: string | null = null;
-
-    if (activeTransport === 'mcp') {
-      try {
-        const authRes = await this.mcp.callTool<Record<string, unknown>>(
-          'gflow_auth_status',
-          this.config.profile ? { profile: this.config.profile } : {},
-          25_000
-        );
-        if (!authRes.isError && authRes.data.status === 'authenticated') {
-          auth = {
-            authenticated: true,
-            profile:
-              typeof authRes.data.profile === 'string'
-                ? authRes.data.profile
-                : this.config.profile || null,
-            email:
-              typeof authRes.data.user_email === 'string'
-                ? authRes.data.user_email
-                : null,
-            credits: null,
-          };
-        } else {
-          auth.error = parseMcpError(
-            authRes.data,
-            authRes.rawText,
-            'Flow session not authenticated'
-          );
-        }
-
-        if (includeCredits && auth.authenticated) {
-          const creditsRes = await this.mcp.callTool<Record<string, unknown>>(
-            'gflow_get_credits',
-            this.config.profile ? { profile: this.config.profile } : {},
-            35_000
-          );
-          if (!creditsRes.isError && typeof creditsRes.data.credits === 'number') {
-            auth.credits = creditsRes.data.credits;
-          }
-        }
-      } catch (err) {
-        error = err instanceof Error ? err.message : String(err);
+    if (!options?.force && !includeCredits) {
+      const cached = cache.get(cacheKey);
+      if (cached && cached.snapshot.ok && Date.now() < cached.expiresAt) {
+        return cached.snapshot;
       }
-    } else if (activeTransport === 'cli') {
-      auth = await cliAuthStatus(this.config, includeCredits);
-      if (auth.error) error = auth.error;
-    } else {
-      error =
-        this.config.transport === 'mcp'
-          ? `无法连接 gflow MCP 守护进程 (${this.config.mcpUrl})，请先运行 npm run gflow:serve 或切换为 auto/cli。`
-          : '未检测到 gflow CLI，也无法连接 gflow MCP 守护进程。';
     }
 
-    return {
-      ok: activeTransport !== 'none' && auth.authenticated,
-      configuredTransport: this.config.transport,
-      activeTransport,
-      mcpUrl: this.config.mcpUrl,
-      mcpReachable,
-      cliAvailable,
-      cliVersion,
-      auth,
-      error,
-    };
+    const existing = inFlight.get(cacheKey);
+    if (existing) {
+      return existing;
+    }
+
+    const task = (async (): Promise<GflowStatusSnapshot> => {
+      const [mcpReachable, cliVersion] = await Promise.all([
+        this.mcp.ping(1_500),
+        cliGetVersion(this.config.cliPath),
+      ]);
+
+      const cliAvailable = Boolean(cliVersion);
+      const activeTransport: 'mcp' | 'cli' | 'none' =
+        this.config.transport === 'mcp'
+          ? mcpReachable
+            ? 'mcp'
+            : 'none'
+          : this.config.transport === 'cli'
+            ? cliAvailable
+              ? 'cli'
+              : 'none'
+            : mcpReachable
+              ? 'mcp'
+              : cliAvailable
+                ? 'cli'
+                : 'none';
+
+      let auth: GflowAuthStatus = {
+        authenticated: false,
+        profile: this.config.profile || null,
+        email: null,
+        credits: null,
+      };
+      let error: string | null = null;
+
+      if (activeTransport === 'mcp') {
+        try {
+          await withGflowProfileLock(this.config.profile, async () => {
+            const authRes = await retryOnProfileLock(
+              async () => {
+                const res = await this.mcp.callTool<Record<string, unknown>>(
+                  'gflow_auth_status',
+                  this.config.profile ? { profile: this.config.profile } : {},
+                  25_000
+                );
+                if (res.isError || res.data.status !== 'authenticated') {
+                  const errMsg = parseMcpError(
+                    res.data,
+                    res.rawText,
+                    'Flow session not authenticated'
+                  );
+                  if (isGflowProfileLockedError(errMsg)) {
+                    throw new Error(errMsg);
+                  }
+                }
+                return res;
+              },
+              { maxAttempts: 3, delaysMs: [2000, 4000] }
+            );
+            if (!authRes.isError && authRes.data.status === 'authenticated') {
+              auth = {
+                authenticated: true,
+                profile:
+                  typeof authRes.data.profile === 'string'
+                    ? authRes.data.profile
+                    : this.config.profile || null,
+                email:
+                  typeof authRes.data.user_email === 'string'
+                    ? authRes.data.user_email
+                    : null,
+                credits: null,
+              };
+            } else {
+              auth.error = parseMcpError(
+                authRes.data,
+                authRes.rawText,
+                'Flow session not authenticated'
+              );
+            }
+
+            if (includeCredits && auth.authenticated) {
+              const creditsRes = await this.mcp.callTool<Record<string, unknown>>(
+                'gflow_get_credits',
+                this.config.profile ? { profile: this.config.profile } : {},
+                35_000
+              );
+              if (
+                !creditsRes.isError &&
+                typeof creditsRes.data.credits === 'number'
+              ) {
+                auth.credits = creditsRes.data.credits;
+              }
+            }
+          });
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+      } else if (activeTransport === 'cli') {
+        auth = await withGflowProfileLock(this.config.profile, () =>
+          cliAuthStatus(this.config, includeCredits)
+        );
+        if (auth.error) error = auth.error;
+      } else {
+        error =
+          this.config.transport === 'mcp'
+            ? `无法连接 gflow MCP 守护进程 (${this.config.mcpUrl})，请先运行 npm run gflow:serve 或切换为 auto/cli。`
+            : '未检测到 gflow CLI，也无法连接 gflow MCP 守护进程。';
+      }
+
+      const lockMsg = error || auth.error || '';
+      if (
+        !auth.authenticated &&
+        lockMsg &&
+        isGflowProfileLockedError(lockMsg)
+      ) {
+        const fallback = cache.get(cacheKey) || cache.get(baseCacheKey);
+        if (fallback?.snapshot.ok) {
+          return {
+            ...fallback.snapshot,
+            mcpReachable,
+            cliAvailable,
+            cliVersion,
+            error: null,
+          };
+        }
+      }
+
+      const snapshot: GflowStatusSnapshot = {
+        ok: activeTransport !== 'none' && auth.authenticated,
+        configuredTransport: this.config.transport,
+        activeTransport,
+        mcpUrl: this.config.mcpUrl,
+        mcpReachable,
+        cliAvailable,
+        cliVersion,
+        auth,
+        error,
+      };
+
+      if (snapshot.ok) {
+        const expiresAt = Date.now() + STATUS_CACHE_TTL_MS;
+        cache.set(cacheKey, { snapshot, expiresAt });
+        cache.set(baseCacheKey, {
+          snapshot: includeCredits
+            ? { ...snapshot, auth: { ...snapshot.auth, credits: null } }
+            : snapshot,
+          expiresAt,
+        });
+      }
+
+      return snapshot;
+    })();
+
+    inFlight.set(cacheKey, task);
+    try {
+      return await task;
+    } finally {
+      if (inFlight.get(cacheKey) === task) {
+        inFlight.delete(cacheKey);
+      }
+    }
   }
 
   async listProjects(): Promise<GflowProjectSummary[]> {
@@ -278,7 +456,9 @@ export class GflowClient {
   }
 
   async createProject(title: string): Promise<GflowProjectSummary> {
-    return cliCreateProject(this.config, title);
+    return withGflowProfileLock(this.config.profile, () =>
+      cliCreateProject(this.config, title)
+    );
   }
 
   async listCharacters(
@@ -296,67 +476,78 @@ export class GflowClient {
       }
     }
 
-    if (options?.syncThumbnails) {
-      const synced = await syncProjectCharacterThumbnails(
-        this.config,
-        projectId
-      );
-      if (synced.synced) {
+    return withGflowProfileLock(this.config.profile, () =>
+      retryOnProfileLock(async () => {
+        if (options?.syncThumbnails) {
+          const synced = await syncProjectCharacterThumbnails(
+            this.config,
+            projectId
+          );
+          if (synced.synced) {
+            cache.set(projectId, {
+              characters: synced.characters,
+              expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
+            });
+            return synced.characters;
+          }
+        }
+
+        const transport = await this.resolveTransport();
+        let characters: GflowCharacter[];
+        if (transport === 'mcp') {
+          const res = await this.mcp.callTool<Record<string, unknown>>(
+            'gflow_character_list',
+            {
+              project: projectId,
+              ...(this.config.profile ? { profile: this.config.profile } : {}),
+            },
+            60_000
+          );
+          if (
+            res.isError ||
+            res.data.status === 'fail' ||
+            res.data.status === 'error'
+          ) {
+            throw new Error(parseMcpError(res.data, res.rawText));
+          }
+          const list = Array.isArray(res.data.characters)
+            ? res.data.characters
+            : [];
+          characters = list
+            .filter((item): item is Record<string, unknown> =>
+              Boolean(item && typeof item === 'object')
+            )
+            .map((item) => ({
+              entityId: String(item.entity_id || item.id || ''),
+              displayName: String(item.display_name || item.name || ''),
+              voice: typeof item.voice === 'string' ? item.voice : null,
+              personality:
+                typeof item.personality === 'string' ? item.personality : null,
+              thumbnailMediaId:
+                typeof item.thumbnail_media_id === 'string'
+                  ? item.thumbnail_media_id
+                  : null,
+              workflowIds: Array.isArray(item.workflow_ids)
+                ? item.workflow_ids.filter(
+                    (v): v is string => typeof v === 'string'
+                  )
+                : [],
+            }));
+        } else {
+          characters = await cliListCharacters(this.config, projectId);
+        }
+
+        const enriched = enrichCharactersWithCachedThumbnails(
+          projectId,
+          characters
+        );
         cache.set(projectId, {
-          characters: synced.characters,
+          characters: enriched,
           expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
         });
-        return synced.characters;
-      }
-    }
-
-    const transport = await this.resolveTransport();
-    let characters: GflowCharacter[];
-    if (transport === 'mcp') {
-      const res = await this.mcp.callTool<Record<string, unknown>>(
-        'gflow_character_list',
-        {
-          project: projectId,
-          ...(this.config.profile ? { profile: this.config.profile } : {}),
-        },
-        60_000
-      );
-      if (
-        res.isError ||
-        res.data.status === 'fail' ||
-        res.data.status === 'error'
-      ) {
-        throw new Error(parseMcpError(res.data, res.rawText));
-      }
-      const list = Array.isArray(res.data.characters) ? res.data.characters : [];
-      characters = list
-        .filter((item): item is Record<string, unknown> =>
-          Boolean(item && typeof item === 'object')
-        )
-        .map((item) => ({
-          entityId: String(item.entity_id || item.id || ''),
-          displayName: String(item.display_name || item.name || ''),
-          voice: typeof item.voice === 'string' ? item.voice : null,
-          personality:
-            typeof item.personality === 'string' ? item.personality : null,
-          thumbnailMediaId:
-            typeof item.thumbnail_media_id === 'string'
-              ? item.thumbnail_media_id
-              : null,
-          workflowIds: Array.isArray(item.workflow_ids)
-            ? item.workflow_ids.filter((v): v is string => typeof v === 'string')
-            : [],
-        }));
-    } else {
-      characters = await cliListCharacters(this.config, projectId);
-    }
-
-    const enriched = enrichCharactersWithCachedThumbnails(projectId, characters);
-    cache.set(projectId, {
-      characters: enriched,
-      expiresAt: Date.now() + CHARACTER_CACHE_TTL_MS,
-    });
-    return enriched;
+        return enriched;
+      })
+    );
   }
 
   async createCharacter(params: {
@@ -368,91 +559,98 @@ export class GflowClient {
     voice?: string | null;
     personality?: string | null;
   }): Promise<GflowCharacter> {
-    const transport = await this.resolveTransport();
-    let created: GflowCharacter;
-    let returnedImagePath: string | null = null;
-    if (transport === 'mcp') {
-      const res = await this.mcp.callTool<Record<string, unknown>>(
-        'gflow_character_create',
-        {
-          project: params.projectId,
-          name: params.name,
-          ...(params.imagePath ? { image: params.imagePath } : {}),
-          ...(params.facePrompt ? { face_prompt: params.facePrompt } : {}),
-          ...(params.bodyPrompt ? { body_prompt: params.bodyPrompt } : {}),
-          ...(params.voice ? { voice: params.voice } : {}),
-          ...(params.personality ? { personality: params.personality } : {}),
-          ...(this.config.profile ? { profile: this.config.profile } : {}),
-        },
-        300_000
-      );
-      if (
-        res.isError ||
-        res.data.status === 'fail' ||
-        res.data.status === 'error'
-      ) {
-        throw new Error(parseMcpError(res.data, res.rawText));
+    return withGflowProfileLock(this.config.profile, async () => {
+      const transport = await this.resolveTransport();
+      let created: GflowCharacter;
+      let returnedImagePath: string | null = null;
+      if (transport === 'mcp') {
+        const res = await retryOnProfileLock(async () => {
+          const callRes = await this.mcp.callTool<Record<string, unknown>>(
+            'gflow_character_create',
+            {
+              project: params.projectId,
+              name: params.name,
+              ...(params.imagePath ? { image: params.imagePath } : {}),
+              ...(params.facePrompt ? { face_prompt: params.facePrompt } : {}),
+              ...(params.bodyPrompt ? { body_prompt: params.bodyPrompt } : {}),
+              ...(params.voice ? { voice: params.voice } : {}),
+              ...(params.personality ? { personality: params.personality } : {}),
+              ...(this.config.profile ? { profile: this.config.profile } : {}),
+            },
+            600_000
+          );
+          if (
+            callRes.isError ||
+            callRes.data.status === 'fail' ||
+            callRes.data.status === 'error'
+          ) {
+            throw new Error(parseMcpError(callRes.data, callRes.rawText));
+          }
+          return callRes;
+        });
+        if (
+          Array.isArray(res.data.image_paths) &&
+          typeof res.data.image_paths[0] === 'string' &&
+          res.data.image_paths[0].trim()
+        ) {
+          returnedImagePath = res.data.image_paths[0].trim();
+        }
+        const ch =
+          res.data.character && typeof res.data.character === 'object'
+            ? (res.data.character as Record<string, unknown>)
+            : res.data;
+        created = {
+          entityId: String(ch.entity_id || ch.id || ''),
+          displayName: String(ch.display_name || ch.name || params.name),
+          voice: typeof ch.voice === 'string' ? ch.voice : params.voice || null,
+          personality:
+            typeof ch.personality === 'string'
+              ? ch.personality
+              : params.personality || null,
+          thumbnailMediaId:
+            typeof ch.thumbnail_media_id === 'string'
+              ? ch.thumbnail_media_id
+              : null,
+          workflowIds: Array.isArray(ch.workflow_ids)
+            ? ch.workflow_ids.filter((v): v is string => typeof v === 'string')
+            : [],
+        };
+      } else {
+        created = await retryOnProfileLock(() =>
+          cliCreateCharacter(this.config, params)
+        );
       }
-      if (
-        Array.isArray(res.data.image_paths) &&
-        typeof res.data.image_paths[0] === 'string' &&
-        res.data.image_paths[0].trim()
-      ) {
-        returnedImagePath = res.data.image_paths[0].trim();
-      }
-      const ch =
-        res.data.character && typeof res.data.character === 'object'
-          ? (res.data.character as Record<string, unknown>)
-          : res.data;
-      created = {
-        entityId: String(ch.entity_id || ch.id || ''),
-        displayName: String(ch.display_name || ch.name || params.name),
-        voice: typeof ch.voice === 'string' ? ch.voice : params.voice || null,
-        personality:
-          typeof ch.personality === 'string'
-            ? ch.personality
-            : params.personality || null,
-        thumbnailMediaId:
-          typeof ch.thumbnail_media_id === 'string'
-            ? ch.thumbnail_media_id
-            : null,
-        workflowIds: Array.isArray(ch.workflow_ids)
-          ? ch.workflow_ids.filter((v): v is string => typeof v === 'string')
-          : [],
-      };
-    } else {
-      created = await cliCreateCharacter(this.config, params);
-    }
 
-    const candidateThumbPath = params.imagePath || returnedImagePath;
-    if (created.entityId && candidateThumbPath) {
-      const cached = await cacheCharacterThumbnailFromFile(
-        params.projectId,
-        created.entityId,
-        candidateThumbPath
-      ).catch(() => null);
-      if (cached) {
-        created.thumbnailUrl = cached.url;
-        created.thumbnailLocalPath = cached.localPath;
+      const candidateThumbPath = params.imagePath || returnedImagePath;
+      if (created.entityId && candidateThumbPath) {
+        const cached = await cacheCharacterThumbnailFromFile(
+          params.projectId,
+          created.entityId,
+          candidateThumbPath
+        ).catch(() => null);
+        if (cached) {
+          created.thumbnailUrl = cached.url;
+          created.thumbnailLocalPath = cached.localPath;
+        }
       }
-    }
 
-    if (created.entityId && !created.thumbnailUrl) {
-      const synced = await syncProjectCharacterThumbnails(
-        this.config,
-        params.projectId
-      ).catch(() => null);
-      const matched = synced?.characters.find(
-        (c) => c.entityId === created.entityId
-      );
-      if (matched?.thumbnailUrl) {
-        created.thumbnailUrl = matched.thumbnailUrl;
-        created.thumbnailLocalPath = matched.thumbnailLocalPath || null;
+      if (created.entityId && !created.thumbnailUrl) {
+        const synced = await syncProjectCharacterThumbnails(
+          this.config,
+          params.projectId
+        ).catch(() => null);
+        const matched = synced?.characters.find(
+          (c) => c.entityId === created.entityId
+        );
+        if (matched?.thumbnailUrl) {
+          created.thumbnailUrl = matched.thumbnailUrl;
+          created.thumbnailLocalPath = matched.thumbnailLocalPath || null;
+        }
       }
-    }
 
-    invalidateGflowCharacterCache(params.projectId);
-    return created;
+      invalidateGflowCharacterCache(params.projectId);
+      return created;
+    });
   }
 
   async listVoices(): Promise<GflowVoicePreset[]> {
@@ -621,10 +819,25 @@ export class GflowClient {
         };
       }
 
-      const res = await this.mcp.callTool<Record<string, unknown>>(
-        toolName,
-        args,
-        60_000
+      const res = await withGflowProfileLock(this.config.profile, () =>
+        retryOnProfileLock(async () => {
+          const callRes = await this.mcp.callTool<Record<string, unknown>>(
+            toolName,
+            args,
+            60_000
+          );
+          if (
+            callRes.isError ||
+            callRes.data.status === 'fail' ||
+            callRes.data.status === 'error'
+          ) {
+            const msg = parseMcpError(callRes.data, callRes.rawText);
+            if (isGflowProfileLockedError(msg)) {
+              throw new Error(msg);
+            }
+          }
+          return callRes;
+        })
       );
 
       if (

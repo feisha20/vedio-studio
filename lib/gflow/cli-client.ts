@@ -499,11 +499,13 @@ function appendLog(job: CliJobState, chunk: string) {
   job.updatedAt = Date.now();
 }
 
-function buildGflowCliEnv(): NodeJS.ProcessEnv {
+export function buildGflowCliEnv(): NodeJS.ProcessEnv {
   return {
     ...process.env,
     GFLOW_CLI_AGENT_CENTRIC_COMPOSER:
       process.env.GFLOW_CLI_AGENT_CENTRIC_COMPOSER || '1',
+    GFLOW_CLI_LEASE_WAIT_SECONDS:
+      process.env.GFLOW_CLI_LEASE_WAIT_SECONDS || '120',
   };
 }
 
@@ -888,6 +890,7 @@ export async function cliSyncProjectsBestEffort(
     const { stdout } = await execFileAsync(pythonBin, args, {
       timeout: 45_000,
       maxBuffer: 4 * 1024 * 1024,
+      env: buildGflowCliEnv(),
     });
     const parsed = parseLastJsonObject(stdout);
     if (parsed && parsed.status === 'ok') {
@@ -1052,7 +1055,7 @@ export async function cliCreateCharacter(
   args.push('--json');
 
   const { stdout } = await execFileAsync(bin, args, {
-    timeout: 300_000,
+    timeout: 600_000,
     env: buildGflowCliEnv(),
   });
   const parsed = parseLastJsonObject(stdout);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -8,6 +8,7 @@ import {
   Coins,
   Copy,
   Download,
+  FastForward,
   FileJson,
   FolderKanban,
   LayoutGrid,
@@ -18,6 +19,7 @@ import {
   Redo2,
   RefreshCw,
   Settings,
+  Sparkles,
   Terminal,
   Undo2,
   Upload,
@@ -79,6 +81,17 @@ interface StudioTopbarProps {
   onCharactersChange: (characters: GflowCharacter[]) => void;
   onAddCharacterToCanvas?: (character: GflowCharacter) => void;
   refreshCharactersTrigger?: number | { seq: number; syncThumbnails?: boolean };
+  pipelineState?: {
+    status: 'idle' | 'running' | 'paused' | 'completed' | 'error';
+    completed: number;
+    total: number;
+  };
+  pendingCount?: number;
+  pendingEstimatedCredits?: number;
+  onRunPipeline?: (mode: 'pending' | 'all') => void;
+  onToggleQueuePanel?: () => void;
+  aiPanelOpen?: boolean;
+  onToggleAiPanel?: () => void;
   onSettingsSaved?: () => void;
 }
 
@@ -128,6 +141,13 @@ export function StudioTopbar({
   onCharactersChange,
   onAddCharacterToCanvas,
   refreshCharactersTrigger,
+  pipelineState,
+  pendingCount = 0,
+  pendingEstimatedCredits = 0,
+  onRunPipeline,
+  onToggleQueuePanel,
+  aiPanelOpen = false,
+  onToggleAiPanel,
   onSettingsSaved,
 }: StudioTopbarProps) {
   const [titleDraft, setTitleDraft] = useState(canvasTitle);
@@ -156,40 +176,62 @@ export function StudioTopbar({
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isMcpOpen, setIsMcpOpen] = useState(false);
 
+  const flowProjectIdRef = useRef(flowProjectId);
+  const flowProjectTitleRef = useRef(flowProjectTitle);
+  const onProjectBoundRef = useRef(onProjectBound);
+  const onCharactersChangeRef = useRef(onCharactersChange);
+  const statusInFlightRef = useRef(false);
+  const didInitFetchRef = useRef(false);
+
+  flowProjectIdRef.current = flowProjectId;
+  flowProjectTitleRef.current = flowProjectTitle;
+  onProjectBoundRef.current = onProjectBound;
+  onCharactersChangeRef.current = onCharactersChange;
+
   useEffect(() => {
     setTitleDraft(canvasTitle);
   }, [canvasTitle]);
 
-  const fetchStatus = useCallback(async (includeCredits = false) => {
-    try {
-      setLoadingStatus(true);
-      const res = await fetch(
-        `/api/gflow/status?includeCredits=${includeCredits ? '1' : '0'}`,
-        { cache: 'no-store' }
-      );
-      const json = await res.json();
-      if (json.code === 0 && json.data?.status) {
-        setStatus((prev) => {
-          const next = json.data.status as GflowStatusSnapshot;
-          if (
-            !includeCredits &&
-            prev?.auth?.credits != null &&
-            next.auth.credits == null
-          ) {
-            return {
-              ...next,
-              auth: { ...next.auth, credits: prev.auth.credits },
-            };
-          }
-          return next;
-        });
+  const fetchStatus = useCallback(
+    async (includeCredits = false, force = false) => {
+      if (!force && !includeCredits && statusInFlightRef.current) {
+        return;
       }
-    } catch {
-      // silent
-    } finally {
-      setLoadingStatus(false);
-    }
-  }, []);
+      statusInFlightRef.current = true;
+      try {
+        setLoadingStatus(true);
+        const query = `includeCredits=${includeCredits ? '1' : '0'}${
+          force ? '&force=1' : ''
+        }`;
+        const res = await fetch(`/api/gflow/status?${query}`, {
+          cache: 'no-store',
+        });
+        const json = await res.json();
+        if (json.code === 0 && json.data?.status) {
+          setStatus((prev) => {
+            const next = json.data.status as GflowStatusSnapshot;
+            if (
+              !includeCredits &&
+              prev?.auth?.credits != null &&
+              next.auth.credits == null
+            ) {
+              return {
+                ...next,
+                auth: { ...next.auth, credits: prev.auth.credits },
+              };
+            }
+            return next;
+          });
+        }
+      } catch {
+        // silent
+      } finally {
+        statusInFlightRef.current = false;
+        setLoadingStatus(false);
+      }
+    },
+    []
+  );
 
   const fetchProjects = useCallback(
     async (options?: { refresh?: boolean; notify?: boolean }) => {
@@ -203,10 +245,12 @@ export function StudioTopbar({
         if (json.code === 0 && Array.isArray(json.data?.projects)) {
           const list = json.data.projects as GflowProjectSummary[];
           setProjects(list);
-          if (flowProjectId) {
-            const matched = list.find((item) => item.projectId === flowProjectId);
-            if (matched && matched.title !== flowProjectTitle) {
-              onProjectBound(flowProjectId, matched.title);
+          const currentPid = flowProjectIdRef.current;
+          const currentTitle = flowProjectTitleRef.current;
+          if (currentPid) {
+            const matched = list.find((item) => item.projectId === currentPid);
+            if (matched && matched.title !== currentTitle) {
+              onProjectBoundRef.current(currentPid, matched.title);
             }
           }
           if (options?.notify) {
@@ -237,7 +281,7 @@ export function StudioTopbar({
         setLoadingProjects(false);
       }
     },
-    [flowProjectId, flowProjectTitle, onProjectBound]
+    []
   );
 
   const fetchCharacters = useCallback(
@@ -258,7 +302,7 @@ export function StudioTopbar({
         if (charJson.code === 0 && Array.isArray(charJson.data?.characters)) {
           const list = charJson.data.characters as GflowCharacter[];
           setCharacters(list);
-          onCharactersChange(list);
+          onCharactersChangeRef.current(list);
           if (openToast && syncThumbnails) {
             const withThumb = list.filter((c) => Boolean(c.thumbnailUrl)).length;
             toast.success(
@@ -280,11 +324,13 @@ export function StudioTopbar({
         setLoadingChars(false);
       }
     },
-    [onCharactersChange]
+    []
   );
 
   useEffect(() => {
-    void fetchStatus(false);
+    if (didInitFetchRef.current) return;
+    didInitFetchRef.current = true;
+    void fetchStatus(false, false);
     void fetchProjects();
   }, [fetchProjects, fetchStatus]);
 
@@ -581,6 +627,22 @@ export function StudioTopbar({
               <LayoutGrid className="size-3" aria-hidden="true" />
               整理
             </button>
+            {onToggleAiPanel ? (
+              <button
+                type="button"
+                aria-label="切换 AI 导演面板"
+                aria-pressed={aiPanelOpen}
+                onClick={onToggleAiPanel}
+                className={`inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs font-medium transition ${
+                  aiPanelOpen
+                    ? 'bg-indigo-100 text-indigo-800'
+                    : 'text-indigo-600 hover:bg-indigo-50 hover:text-indigo-700'
+                }`}
+              >
+                <Sparkles className="size-3" aria-hidden="true" />
+                AI 导演
+              </button>
+            ) : null}
           </div>
         </div>
 
@@ -588,7 +650,7 @@ export function StudioTopbar({
         <div className="flex shrink-0 items-center rounded-md border border-slate-200/90 bg-slate-50/90 p-0.5 text-xs">
           <button
             type="button"
-            onClick={() => void fetchStatus(true)}
+            onClick={() => void fetchStatus(true, true)}
             aria-label="刷新 gflow 状态与积分"
             className="inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-xs text-slate-700 transition hover:bg-white hover:shadow-xs"
           >
@@ -647,8 +709,85 @@ export function StudioTopbar({
           </button>
         </div>
 
-        {/* Right: File Menu, Studio MCP Integration, Settings, Inspector Toggle */}
+        {/* Right: Pipeline Run, File Menu, Studio MCP Integration, Settings, Inspector Toggle */}
         <div className="flex shrink-0 items-center gap-0.5">
+          {onRunPipeline && onToggleQueuePanel ? (
+            pipelineState?.status === 'running' ? (
+              <button
+                type="button"
+                onClick={onToggleQueuePanel}
+                className="mr-0.5 inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100 tabular-nums"
+              >
+                <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                顺跑 {pipelineState.completed}/{pipelineState.total}
+              </button>
+            ) : pipelineState?.status === 'paused' ||
+              pipelineState?.status === 'error' ? (
+              <button
+                type="button"
+                onClick={onToggleQueuePanel}
+                className={`mr-0.5 inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-semibold transition tabular-nums ${
+                  pipelineState.status === 'error'
+                    ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                    : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                }`}
+              >
+                <FastForward className="size-3" aria-hidden="true" />
+                已暂停 {pipelineState.completed}/{pipelineState.total}
+              </button>
+            ) : (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="mr-0.5 h-7 gap-1 border border-indigo-200/80 bg-indigo-50/70 px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 hover:text-indigo-800"
+                  >
+                    <FastForward className="size-3" aria-hidden="true" />
+                    <span className="hidden sm:inline">顺跑</span>
+                    {pendingCount > 0 ? (
+                      <span className="rounded bg-indigo-600/10 px-1 text-[10px] tabular-nums">
+                        {pendingCount}
+                      </span>
+                    ) : null}
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent
+                  align="end"
+                  className="min-w-[216px] border-slate-200 bg-white p-1 text-slate-900"
+                >
+                  <DropdownMenuItem
+                    disabled={pendingCount === 0}
+                    onClick={() => onRunPipeline('pending')}
+                    className="flex flex-col items-start gap-0.5 py-1.5 text-xs"
+                  >
+                    <span className="font-medium text-slate-900">
+                      运行待完成节点（{pendingCount} 个）
+                    </span>
+                    <span className="text-[10px] text-slate-500 tabular-nums">
+                      {pendingEstimatedCredits > 0
+                        ? `视频积分上限预估 ≤${pendingEstimatedCredits} 分`
+                        : '全部免积分或已上传'}
+                    </span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={() => onRunPipeline('all')}
+                    className="py-1.5 text-xs text-slate-700"
+                  >
+                    从头运行整条画布
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onClick={onToggleQueuePanel}
+                    className="py-1.5 text-xs text-slate-600"
+                  >
+                    打开顺跑队列面板
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )
+          ) : null}
+
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Button
@@ -1150,7 +1289,7 @@ export function StudioTopbar({
         open={isSettingsOpen}
         onOpenChange={setIsSettingsOpen}
         onSaved={() => {
-          void fetchStatus(false);
+          void fetchStatus(false, true);
           onSettingsSaved?.();
         }}
       />

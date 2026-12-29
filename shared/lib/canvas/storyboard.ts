@@ -1,0 +1,584 @@
+import type { GflowCharacter } from '@/lib/gflow/types';
+import {
+  createDefaultCanvasNodeData,
+  type CanvasNodeData,
+  type SerializedCanvasEdge,
+  type SerializedCanvasNode,
+} from '@/shared/lib/canvas/types';
+
+export const STORYBOARD_STYLE_PRESETS = [
+  '3D 国风 Q 版动画',
+  '电影级写实光影',
+  '日系清透二次元',
+  '新中式水墨国漫',
+  '赛博霓虹科幻',
+] as const;
+
+export interface StoryboardCharacterSpec {
+  name: string;
+  facePrompt: string;
+  bodyPrompt?: string;
+  personality?: string;
+  existingEntityId?: string | null;
+}
+
+export interface StoryboardShotSpec {
+  index: number;
+  title: string;
+  summary: string;
+  camera: string;
+  durationSec: number;
+  characters: string[];
+  imagePrompt: string;
+  videoPrompt: string;
+}
+
+export interface StoryboardPlan {
+  title: string;
+  visualStyle: string;
+  logline: string;
+  voiceoverText: string;
+  aspectRatio: '16:9' | '9:16';
+  videoModel: string;
+  voice: string;
+  characters: StoryboardCharacterSpec[];
+  shots: StoryboardShotSpec[];
+}
+
+function ensureNoTextPrefix(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return '';
+  if (/^NO TEXT IN THE IMAGE:/i.test(trimmed)) {
+    return trimmed;
+  }
+  return `NO TEXT IN THE IMAGE: ${trimmed}`;
+}
+
+function stripLeadingAt(name: string): string {
+  return name.trim().replace(/^@+/, '').trim();
+}
+
+export function buildStoryboardSystemPrompt({
+  idea,
+  shotCount,
+  aspectRatio,
+  stylePreset,
+  existingCharacters = [],
+}: {
+  idea: string;
+  shotCount: number;
+  aspectRatio: '16:9' | '9:16';
+  stylePreset?: string;
+  existingCharacters?: Array<{ entityId?: string | null; displayName: string }>;
+}): string {
+  const targetDurationSec = shotCount * 7;
+  const targetVoChars = Math.round(targetDurationSec * 3.6);
+  const existingNames = existingCharacters
+    .map((c) => stripLeadingAt(c.displayName))
+    .filter(Boolean);
+
+  return `你是一名资深 AI 短片导演与分镜设计师。请把下面的创意/剧本拆解为一个可直接用于 Google Flow 生产的【纯 JSON】分镜方案。
+
+要求：
+1. 只输出一个合法的 JSON 对象，不要包含任何解释文字、前言或后记（不要用多余文字包裹）。
+2. 镜头数量固定为 ${shotCount} 个，单镜头 durationSec 取值 4、6、8 或 10（整数），总时长约 ${targetDurationSec} 秒。
+3. 视觉风格：${stylePreset?.trim() || '电影级统一视觉风格'}；画幅：${aspectRatio}。
+4. 角色表 characters 控制在 0–4 个核心角色；${
+    existingNames.length > 0
+      ? `当前项目已有角色：${existingNames.map((n) => `@${n}`).join('、')}。若剧情用到这些角色，必须原样复用完全一致的 name（不加 @），避免重复建角。`
+      : '请使用简短好记的中文或英文角色名（不加 @）。'
+  }
+5. 每个镜头的 imagePrompt 必须使用高质量英文描写，以 "NO TEXT IN THE IMAGE: " 开头，包含统一画风、构图景别、环境光影与具体角色 @角色名；videoPrompt 必须使用英文描写适合首帧图生视频（first_frame I2V）的自然运镜与角色动作，也以 "NO TEXT IN THE IMAGE: " 开头。
+6. voiceoverText 为生动自然、适合中文口播解说的旁白全文，长度约 ${Math.max(40, targetVoChars - 20)}–${targetVoChars + 20} 字，与 ${shotCount} 个镜头节奏呼应。
+
+JSON 结构严格如下：
+{
+  "title": "短片标题（简短有力，中文）",
+  "visualStyle": "统一的视觉画风与光影规范（中文或英文一句话）",
+  "logline": "一句话故事梗概（中文，不超过60字）",
+  "voiceoverText": "完整中文旁白配音稿",
+  "characters": [
+    {
+      "name": "角色名（不带@）",
+      "facePrompt": "Detailed portrait, hairstyle, face, upper outfit & visual style prompt for character creation",
+      "bodyPrompt": "",
+      "personality": "简短性格标签（中文）"
+    }
+  ],
+  "shots": [
+    {
+      "index": 1,
+      "title": "镜头短标题（中文，4-6字）",
+      "summary": "该镜头中文剧情说明",
+      "camera": "景别与运镜（如：中景缓慢推近）",
+      "durationSec": 8,
+      "characters": ["角色名"],
+      "imagePrompt": "NO TEXT IN THE IMAGE: ...",
+      "videoPrompt": "NO TEXT IN THE IMAGE: ..."
+    }
+  ]
+}
+
+创意 / 剧本输入：
+${idea.trim()}`;
+}
+
+function extractFirstJsonObject(raw: string): Record<string, unknown> | null {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    const direct = JSON.parse(cleaned);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {
+    // scan balanced braces below
+  }
+
+  const start = cleaned.indexOf('{');
+  if (start === -1) return null;
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(cleaned.slice(start, i + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return parsed as Record<string, unknown>;
+          }
+        } catch {
+          // continue scanning
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function parseStoryboardPlanJson(
+  rawText: string,
+  defaults: {
+    aspectRatio?: '16:9' | '9:16';
+    videoModel?: string;
+    voice?: string;
+    existingCharacters?: Array<{ entityId?: string | null; displayName: string }>;
+  } = {}
+): StoryboardPlan {
+  const obj = extractFirstJsonObject(rawText);
+  if (!obj) {
+    throw new Error('未能从 AI 回复中解析出有效的分镜 JSON，请重试或精简创意描述。');
+  }
+
+  const rawShots = Array.isArray(obj.shots) ? obj.shots : [];
+  if (rawShots.length === 0) {
+    throw new Error('AI 返回的分镜方案缺少镜头列表（shots）。');
+  }
+
+  const existingByName = new Map<string, string>();
+  for (const ch of defaults.existingCharacters || []) {
+    const name = stripLeadingAt(ch.displayName);
+    if (name && ch.entityId) {
+      existingByName.set(name, ch.entityId);
+    }
+  }
+
+  const rawChars = Array.isArray(obj.characters) ? obj.characters : [];
+  const characters: StoryboardCharacterSpec[] = [];
+  const seenCharNames = new Set<string>();
+  for (const item of rawChars) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const name = stripLeadingAt(String(rec.name || ''));
+    if (!name || seenCharNames.has(name)) continue;
+    seenCharNames.add(name);
+    characters.push({
+      name,
+      facePrompt: String(rec.facePrompt || rec.prompt || '').trim(),
+      bodyPrompt:
+        typeof rec.bodyPrompt === 'string' ? rec.bodyPrompt.trim() : '',
+      personality:
+        typeof rec.personality === 'string' ? rec.personality.trim() : '',
+      existingEntityId: existingByName.get(name) || null,
+    });
+  }
+
+  const shots: StoryboardShotSpec[] = rawShots
+    .map((item, idx): StoryboardShotSpec | null => {
+      if (!item || typeof item !== 'object') return null;
+      const rec = item as Record<string, unknown>;
+      const rawDur = Math.round(Number(rec.durationSec || rec.duration || 6));
+      const durationSec = Number.isFinite(rawDur)
+        ? Math.max(3, Math.min(10, rawDur))
+        : 6;
+      const shotChars = Array.isArray(rec.characters)
+        ? Array.from(
+            new Set(
+              rec.characters
+                .map((c) => stripLeadingAt(String(c || '')))
+                .filter(Boolean)
+            )
+          )
+        : [];
+      const imagePrompt = ensureNoTextPrefix(
+        String(rec.imagePrompt || rec.summary || '')
+      );
+      const videoPrompt = ensureNoTextPrefix(
+        String(rec.videoPrompt || rec.camera || rec.summary || '')
+      );
+      if (!imagePrompt) return null;
+
+      return {
+        index: idx + 1,
+        title: String(rec.title || `镜头 ${idx + 1}`).trim(),
+        summary: String(rec.summary || '').trim(),
+        camera: String(rec.camera || '').trim(),
+        durationSec,
+        characters: shotChars,
+        imagePrompt,
+        videoPrompt,
+      };
+    })
+    .filter((s): s is StoryboardShotSpec => Boolean(s));
+
+  if (shots.length === 0) {
+    throw new Error('解析到的有效镜头为空，请重试。');
+  }
+
+  return {
+    title: String(obj.title || 'AI 生成短片').trim(),
+    visualStyle: String(obj.visualStyle || '').trim(),
+    logline: String(obj.logline || '').trim(),
+    voiceoverText: String(obj.voiceoverText || '').trim(),
+    aspectRatio: defaults.aspectRatio === '9:16' ? '9:16' : '16:9',
+    videoModel: defaults.videoModel || 'gflow-omni-1.2-flash',
+    voice: defaults.voice || 'zh-CN-YunjianNeural',
+    characters,
+    shots,
+  };
+}
+
+export interface StoryboardSubgraphResult {
+  nodes: SerializedCanvasNode[];
+  edges: SerializedCanvasEdge[];
+  createdNodeIds: string[];
+  totalDurationSec: number;
+}
+
+export function buildStoryboardCanvasSubgraph(
+  plan: StoryboardPlan,
+  options: {
+    anchorX?: number;
+    anchorY?: number;
+    sourceNodeId?: string | null;
+    flowProjectId?: string | null;
+    existingCharacters?: GflowCharacter[];
+    includeCharacters?: boolean;
+    includeVoiceover?: boolean;
+    idPrefix?: string;
+  } = {}
+): StoryboardSubgraphResult {
+  const prefix = options.idPrefix || `sb-${Date.now().toString(36)}`;
+  const anchorX = Math.round(options.anchorX ?? 60);
+  const anchorY = Math.round(options.anchorY ?? 60);
+  const includeCharacters = options.includeCharacters !== false;
+  const includeVoiceover = options.includeVoiceover !== false;
+
+  const COL_GAP = 340;
+  const ROW_GAP = 250;
+
+  const nodes: SerializedCanvasNode[] = [];
+  const edges: SerializedCanvasEdge[] = [];
+  const pushEdge = (source: string, target: string) => {
+    edges.push({
+      id: `e-${source}-${target}-${prefix}`,
+      source,
+      target,
+      sourceHandle: 'right',
+      targetHandle: 'left',
+      type: 'default',
+    });
+  };
+
+  const shotCount = plan.shots.length;
+  const totalHeight = Math.max(1, shotCount) * ROW_GAP;
+  const midY = anchorY + Math.round((totalHeight - ROW_GAP) / 2);
+  const totalDurationSec = plan.shots.reduce(
+    (sum, s) => sum + s.durationSec,
+    0
+  );
+
+  let colCursor = 0;
+  let originNodeId = options.sourceNodeId?.trim() || null;
+
+  if (!originNodeId) {
+    const briefId = `${prefix}-brief`;
+    const scriptId = `${prefix}-script`;
+    const briefDefaults = createDefaultCanvasNodeData('note', 'zh');
+    const scriptDefaults = createDefaultCanvasNodeData('text', 'zh');
+    const briefText = [
+      `片名：《${plan.title}》（约 ${totalDurationSec} 秒）`,
+      plan.visualStyle ? `视觉风格：${plan.visualStyle}` : '',
+      plan.logline ? `剧情梗概：${plan.logline}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const scriptSummary = [
+      `《${plan.title}》分镜剧本（共 ${shotCount} 镜 · 约 ${totalDurationSec} 秒）`,
+      '',
+      ...plan.shots.map(
+        (s) =>
+          `${s.index}. ${s.title}（${s.durationSec}秒 · ${s.camera || '镜头'}）：${s.summary}`
+      ),
+      plan.voiceoverText ? `\n【旁白配音】\n${plan.voiceoverText}` : '',
+    ].join('\n');
+
+    nodes.push({
+      id: briefId,
+      type: 'note',
+      position: { x: anchorX, y: Math.max(40, midY - 110) },
+      data: {
+        ...briefDefaults,
+        title: '导演创意与视觉规范',
+        noteHtml: briefText
+          .split('\n')
+          .map((line) => `<p>${line}</p>`)
+          .join(''),
+      } as CanvasNodeData,
+    });
+
+    nodes.push({
+      id: scriptId,
+      type: 'text',
+      position: { x: anchorX + COL_GAP, y: Math.max(40, midY - 110) },
+      data: {
+        ...scriptDefaults,
+        title: '剧情与分镜脚本（AI 拆解）',
+        prompt: plan.logline || plan.title,
+        plainText: scriptSummary,
+        status: 'success',
+        lastCompletedAt: new Date().toISOString(),
+        costCredits: 0,
+      } as CanvasNodeData,
+    });
+    pushEdge(briefId, scriptId);
+    originNodeId = scriptId;
+    colCursor = 2;
+  } else {
+    colCursor = 0;
+  }
+
+  // Characters column
+  const existingMap = new Map<string, GflowCharacter>();
+  for (const ch of options.existingCharacters || []) {
+    if (ch.displayName) {
+      existingMap.set(stripLeadingAt(ch.displayName), ch);
+    }
+    if (ch.entityId) {
+      existingMap.set(ch.entityId, ch);
+    }
+  }
+
+  const charNodeIdByName = new Map<string, string>();
+  if (includeCharacters && plan.characters.length > 0) {
+    const charX = anchorX + colCursor * COL_GAP;
+    const charStartY =
+      midY - Math.round(((plan.characters.length - 1) * ROW_GAP) / 2);
+
+    plan.characters.forEach((ch, idx) => {
+      const charId = `${prefix}-char-${idx + 1}`;
+      const matched =
+        (ch.existingEntityId && existingMap.get(ch.existingEntityId)) ||
+        existingMap.get(ch.name) ||
+        null;
+      const charDefaults = createDefaultCanvasNodeData('character', 'zh');
+      const data: CanvasNodeData = matched
+        ? {
+            ...charDefaults,
+            title: `@${matched.displayName}`,
+            characterMode: 'existing',
+            characterName: matched.displayName,
+            entityId: matched.entityId,
+            flowProjectId: options.flowProjectId || null,
+            thumbnailMediaId: matched.thumbnailMediaId,
+            avatar: matched.thumbnailUrl
+              ? {
+                  url: matched.thumbnailUrl,
+                  source: 'generated',
+                  localPath: matched.thumbnailLocalPath || null,
+                }
+              : null,
+            prompt: ch.facePrompt || matched.personality || '',
+            bodyPrompt: ch.bodyPrompt || '',
+            voice: matched.voice || '',
+            personality: ch.personality || matched.personality || '',
+            status: 'success',
+            costCredits: 0,
+          }
+        : {
+            ...charDefaults,
+            title: `@${ch.name}`,
+            characterMode: 'create',
+            characterName: ch.name,
+            entityId: null,
+            flowProjectId: options.flowProjectId || null,
+            prompt: ch.facePrompt,
+            bodyPrompt: ch.bodyPrompt || '',
+            personality: ch.personality || '',
+            status: 'idle',
+          };
+
+      nodes.push({
+        id: charId,
+        type: 'character',
+        position: { x: charX, y: Math.max(40, charStartY + idx * ROW_GAP) },
+        data,
+      });
+      charNodeIdByName.set(ch.name, charId);
+      if (originNodeId) {
+        pushEdge(originNodeId, charId);
+      }
+    });
+    colCursor += 1;
+  }
+
+  // Keyframe images & video shots columns
+  const imgX = anchorX + colCursor * COL_GAP;
+  const vidX = anchorX + (colCursor + 1) * COL_GAP;
+  const finalX = anchorX + (colCursor + 2) * COL_GAP;
+
+  const videoIds: string[] = [];
+  plan.shots.forEach((shot, idx) => {
+    const rowY = anchorY + idx * ROW_GAP;
+    const imgId = `${prefix}-img-${shot.index}`;
+    const vidId = `${prefix}-vid-${shot.index}`;
+    const imgDefaults = createDefaultCanvasNodeData('image', 'zh');
+    const vidDefaults = createDefaultCanvasNodeData('video', 'zh');
+
+    nodes.push({
+      id: imgId,
+      type: 'image',
+      position: { x: imgX, y: rowY },
+      data: {
+        ...imgDefaults,
+        title: `分镜${shot.index} 关键帧：${shot.title}`,
+        model: 'gflow-nano-banana-3',
+        aspectRatio: plan.aspectRatio,
+        resolution: '2K',
+        prompt: shot.imagePrompt,
+      } as CanvasNodeData,
+    });
+
+    nodes.push({
+      id: vidId,
+      type: 'video',
+      position: { x: vidX, y: rowY },
+      data: {
+        ...vidDefaults,
+        title: `分镜${shot.index} 视频：${shot.title}（${shot.durationSec}秒）`,
+        model: plan.videoModel,
+        referenceMode: 'first_frame',
+        aspectRatio: plan.aspectRatio,
+        resolution: '720p',
+        duration: String(shot.durationSec),
+        maxCredits: 30,
+        prompt: shot.videoPrompt,
+      } as CanvasNodeData,
+    });
+
+    // Connect referenced characters into keyframe image node
+    const connectedChars = new Set<string>();
+    for (const cName of shot.characters) {
+      const cId = charNodeIdByName.get(cName);
+      if (cId && !connectedChars.has(cId)) {
+        connectedChars.add(cId);
+        pushEdge(cId, imgId);
+      }
+    }
+    for (const [cName, cId] of charNodeIdByName.entries()) {
+      if (!connectedChars.has(cId) && shot.imagePrompt.includes(`@${cName}`)) {
+        connectedChars.add(cId);
+        pushEdge(cId, imgId);
+      }
+    }
+
+    pushEdge(imgId, vidId);
+    videoIds.push(vidId);
+  });
+
+  // Voiceover audio node (below last video shot)
+  let audioId: string | null = null;
+  if (includeVoiceover && plan.voiceoverText.trim()) {
+    audioId = `${prefix}-audio-vo`;
+    const audioDefaults = createDefaultCanvasNodeData('audio', 'zh');
+    nodes.push({
+      id: audioId,
+      type: 'audio',
+      position: { x: vidX, y: anchorY + shotCount * ROW_GAP },
+      data: {
+        ...audioDefaults,
+        title: '旁白配音（Edge TTS 免费）',
+        model: 'gflow-edge-tts',
+        voice: plan.voice || 'zh-CN-YunjianNeural',
+        speechRate: '+5%',
+        prompt: plan.voiceoverText.trim(),
+      } as CanvasNodeData,
+    });
+  }
+
+  // Final FFmpeg assemble node
+  const finalId = `${prefix}-vid-final`;
+  const finalDefaults = createDefaultCanvasNodeData('video', 'zh');
+  nodes.push({
+    id: finalId,
+    type: 'video',
+    position: { x: finalX, y: midY },
+    data: {
+      ...finalDefaults,
+      title: `最终成片：《${plan.title}》（约${totalDurationSec}秒）`,
+      model: 'gflow-video-assemble',
+      referenceMode: 'video_assemble',
+      aspectRatio: plan.aspectRatio,
+      resolution: '720p',
+      maxCredits: 0,
+      prompt: `将上游 ${plan.shots.length} 段分镜视频按顺序拼接，并自动压低环境音叠加上游旁白。`,
+    } as CanvasNodeData,
+  });
+
+  for (const vidId of videoIds) {
+    pushEdge(vidId, finalId);
+  }
+  if (audioId) {
+    pushEdge(audioId, finalId);
+  }
+
+  return {
+    nodes,
+    edges,
+    createdNodeIds: nodes.map((n) => n.id),
+    totalDurationSec,
+  };
+}
