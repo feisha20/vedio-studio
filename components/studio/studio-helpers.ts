@@ -153,6 +153,10 @@ export function getCompactModelName(model: string): string {
 
 export function getNodeFooterSummary(data: CanvasNodeData): string {
   if (data.nodeType === 'note') {
+    if (data.directorSpec) {
+      const s = data.directorSpec;
+      return `导演规范 · ${s.aspectRatio} · 图${s.imageResolution} · 视频${s.videoResolution}`;
+    }
     return '导演备注';
   }
   if (data.nodeType === 'text') {
@@ -193,7 +197,14 @@ export function getNodeFooterSummary(data: CanvasNodeData): string {
     vid.model === 'gflow-video-assemble' ||
     vid.referenceMode === 'video_assemble'
   ) {
-    return 'FFmpeg 拼接 · 免积分';
+    const trans = vid.assembleOptions?.transition ?? 'dissolve';
+    const sub = vid.assembleOptions?.subtitleStyle ?? 'cinema';
+    const tags = [
+      trans === 'none' ? '硬切' : '柔化转场',
+      sub === 'none' ? null : sub === 'modern' ? '黑体字幕' : '国风字幕',
+      '免积分',
+    ].filter(Boolean);
+    return tags.join(' · ');
   }
   const parts = [getCompactModelName(vid.model)];
   if (vid.aspectRatio) parts.push(vid.aspectRatio);

@@ -49,6 +49,7 @@ import {
 } from '@/shared/lib/canvas/execution';
 import {
   getCanvasNodeById,
+  normalizeCanvasAssembleOptions,
   normalizeCanvasNodeData,
   type CanvasNodeMedia,
   type CanvasNodePatch,
@@ -303,7 +304,9 @@ function buildGflowJobPayload({
       : null;
   const rawRes = String(videoNode.resolution || '').toLowerCase();
   const resolution =
-    rawRes === '360p' || rawRes === '720p' ? (rawRes as '360p' | '720p') : null;
+    rawRes === '360p' || rawRes === '720p' || rawRes === '1080p'
+      ? (rawRes as '360p' | '720p' | '1080p')
+      : null;
   const aspect: '16:9' | '9:16' =
     videoNode.aspectRatio === '9:16' ? '9:16' : '16:9';
   const maxCredits =
@@ -315,7 +318,44 @@ function buildGflowJobPayload({
 
   const images = descriptor.inputs.imageInputs.map(resolveUpstreamInputRef);
   const videos = descriptor.inputs.videoInputs.map(resolveUpstreamInputRef);
-  const audios = descriptor.inputs.audioInputs.map(resolveUpstreamInputRef);
+  const audioItems = descriptor.inputs.audioInputs;
+
+  let voiceoverRef: string | null = null;
+  let musicRef: string | null = null;
+  let assembleOpts = undefined;
+
+  let voiceoverText: string | null = null;
+  let voiceoverVoice: string | null = null;
+  let voiceoverRate: string | null = null;
+  let voiceoverPitch: string | null = null;
+
+  if (mode === 'assemble') {
+    assembleOpts = normalizeCanvasAssembleOptions(videoNode.assembleOptions);
+    const dialogueMode = assembleOpts.mixPreset === 'dialogue_original';
+    const voItem =
+      audioItems.find((a) => a.inputMode === 'generate' && a.prompt?.trim()) ||
+      audioItems.find((a) => Boolean(a.prompt?.trim())) ||
+      audioItems[0] ||
+      null;
+    voiceoverRef = !dialogueMode && voItem ? resolveUpstreamInputRef(voItem) : null;
+    if (assembleOpts.musicUrl) {
+      musicRef = path.isAbsolute(assembleOpts.musicUrl)
+        ? assembleOpts.musicUrl
+        : resolveLocalMediaPathFromUrl(assembleOpts.musicUrl) || null;
+    } else {
+      const musicItem =
+        audioItems.find((a) => (dialogueMode ? true : a !== voItem)) || null;
+      musicRef = musicItem ? resolveUpstreamInputRef(musicItem) : null;
+    }
+    voiceoverText = dialogueMode
+      ? null
+      : voItem?.prompt?.trim() ||
+        descriptor.inputs.textInputs[0]?.text?.trim() ||
+        null;
+    voiceoverVoice = dialogueMode ? null : voItem?.voice || null;
+    voiceoverRate = dialogueMode ? null : voItem?.speechRate || null;
+    voiceoverPitch = dialogueMode ? null : voItem?.speechPitch || null;
+  }
 
   return {
     kind: 'video',
@@ -339,9 +379,29 @@ function buildGflowJobPayload({
         mode === 'r2v' || mode === 'edit' || mode === 'extend' ? images : [],
       sourceVideo: mode === 'edit' || mode === 'extend' ? videos[0] || null : null,
       clips: mode === 'assemble' ? videos : [],
-      voiceover: mode === 'assemble' ? audios[0] || null : null,
-      music: mode === 'assemble' ? audios[1] || null : null,
+      voiceover: mode === 'assemble' ? voiceoverRef : null,
+      music: mode === 'assemble' ? musicRef : null,
       duck: true,
+      ...(mode === 'assemble' && assembleOpts
+        ? {
+            mixPreset: assembleOpts.mixPreset,
+            transition: assembleOpts.transition,
+            transitionDuration: assembleOpts.transitionDuration,
+            voiceoverSync: assembleOpts.voiceoverSync,
+            voiceoverText,
+            voiceoverVoice,
+            voiceoverRate,
+            voiceoverPitch,
+            subtitleStyle: assembleOpts.subtitleStyle,
+            clipVolume: assembleOpts.clipVolume,
+            musicVolume: assembleOpts.musicVolume,
+            normalizeLoudness: assembleOpts.normalizeLoudness,
+            removeWatermark: assembleOpts.removeWatermark,
+            trimHeadSec: assembleOpts.trimHeadSec,
+            trimTailSec: assembleOpts.trimTailSec,
+            endHoldSec: assembleOpts.endHoldSec,
+          }
+        : {}),
       maxCredits,
       projectId,
       projectName: projectId ? null : canvasTitle,

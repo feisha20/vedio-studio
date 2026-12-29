@@ -94,9 +94,37 @@ export interface CanvasTextNodeData extends CanvasNodeBaseData {
   plainText: string;
 }
 
+export interface CanvasDirectorSpec {
+  aspectRatio: '16:9' | '9:16';
+  imageResolution: '1K' | '2K';
+  videoResolution: '360p' | '720p' | '1080p';
+}
+
+export const DEFAULT_CANVAS_DIRECTOR_SPEC: CanvasDirectorSpec = {
+  aspectRatio: '16:9',
+  imageResolution: '1K',
+  videoResolution: '720p',
+};
+
+export function normalizeCanvasDirectorSpec(raw: unknown): CanvasDirectorSpec {
+  const rec =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const aspectRatio: '16:9' | '9:16' =
+    rec.aspectRatio === '9:16' ? '9:16' : '16:9';
+  const imageResolution: '1K' | '2K' =
+    rec.imageResolution === '2K' || rec.imageResolution === '2k' ? '2K' : '1K';
+  const vr = String(rec.videoResolution || '').toLowerCase();
+  const videoResolution: '360p' | '720p' | '1080p' =
+    vr === '360p' ? '360p' : vr === '1080p' ? '1080p' : '720p';
+  return { aspectRatio, imageResolution, videoResolution };
+}
+
 export interface CanvasNoteNodeData extends CanvasNodeBaseData {
   nodeType: 'note';
   noteHtml: string;
+  directorSpec?: CanvasDirectorSpec;
 }
 
 export interface CanvasCharacterNodeData extends CanvasNodeBaseData {
@@ -127,6 +155,172 @@ export interface CanvasImageNodeData extends CanvasNodeBaseData {
   thinkingLevel?: string;
 }
 
+export type CanvasAssembleTransition =
+  | 'dissolve'
+  | 'fade'
+  | 'fadeblack'
+  | 'smoothleft'
+  | 'none';
+export type CanvasAssembleSubtitleStyle = 'cinema' | 'modern' | 'none';
+export type CanvasAssembleVoiceoverSync = 'per_shot' | 'whole';
+export type CanvasAssembleMixPreset =
+  | 'vo_mute_clips'
+  | 'vo_light_ambience'
+  | 'dialogue_original';
+
+export interface CanvasAssembleOptions {
+  mixPreset: CanvasAssembleMixPreset;
+  transition: CanvasAssembleTransition;
+  transitionDuration: number;
+  voiceoverSync: CanvasAssembleVoiceoverSync;
+  subtitleStyle: CanvasAssembleSubtitleStyle;
+  clipVolume: number;
+  musicUrl: string | null;
+  musicName: string | null;
+  musicVolume: number;
+  normalizeLoudness: boolean;
+  removeWatermark: boolean;
+  trimHeadSec: number;
+  trimTailSec: number;
+  endHoldSec: number;
+}
+
+export const DEFAULT_CANVAS_ASSEMBLE_OPTIONS: CanvasAssembleOptions = {
+  mixPreset: 'vo_mute_clips',
+  transition: 'dissolve',
+  transitionDuration: 0.6,
+  voiceoverSync: 'per_shot',
+  subtitleStyle: 'cinema',
+  clipVolume: 0,
+  musicUrl: null,
+  musicName: null,
+  musicVolume: 0.22,
+  normalizeLoudness: true,
+  removeWatermark: true,
+  trimHeadSec: 0,
+  trimTailSec: 0,
+  endHoldSec: 0.8,
+};
+
+function clampAssembleNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  const num = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  return Math.max(min, Math.min(max, num));
+}
+
+export function normalizeCanvasAssembleOptions(
+  raw: unknown
+): CanvasAssembleOptions {
+  const rec =
+    raw && typeof raw === 'object' && !Array.isArray(raw)
+      ? (raw as Record<string, unknown>)
+      : {};
+  const t = rec.transition;
+  const transition: CanvasAssembleTransition =
+    t === 'dissolve' ||
+    t === 'fade' ||
+    t === 'fadeblack' ||
+    t === 'smoothleft' ||
+    t === 'none'
+      ? t
+      : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.transition;
+  const s = rec.subtitleStyle;
+  const subtitleStyle: CanvasAssembleSubtitleStyle =
+    s === 'cinema' || s === 'modern' || s === 'none'
+      ? s
+      : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.subtitleStyle;
+  const v = rec.voiceoverSync;
+  const voiceoverSync: CanvasAssembleVoiceoverSync =
+    v === 'per_shot' || v === 'whole'
+      ? v
+      : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.voiceoverSync;
+  const mp = rec.mixPreset;
+  const rawClipVol =
+    rec.clipVolume !== undefined ? Number(rec.clipVolume) : NaN;
+  const mixPreset: CanvasAssembleMixPreset =
+    mp === 'vo_mute_clips' ||
+    mp === 'vo_light_ambience' ||
+    mp === 'dialogue_original'
+      ? mp
+      : Number.isFinite(rawClipVol)
+        ? rawClipVol <= 0.01
+          ? 'vo_mute_clips'
+          : rawClipVol >= 0.8
+            ? 'dialogue_original'
+            : 'vo_light_ambience'
+        : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.mixPreset;
+  const defaultClipVol =
+    mixPreset === 'dialogue_original'
+      ? 1
+      : mixPreset === 'vo_light_ambience'
+        ? 0.2
+        : 0;
+
+  return {
+    mixPreset,
+    transition,
+    transitionDuration: clampAssembleNumber(
+      rec.transitionDuration,
+      DEFAULT_CANVAS_ASSEMBLE_OPTIONS.transitionDuration,
+      0.2,
+      1.5
+    ),
+    voiceoverSync,
+    subtitleStyle,
+    clipVolume: clampAssembleNumber(
+      rec.clipVolume,
+      defaultClipVol,
+      0,
+      1
+    ),
+    musicUrl:
+      typeof rec.musicUrl === 'string' && rec.musicUrl.trim()
+        ? rec.musicUrl.trim()
+        : null,
+    musicName:
+      typeof rec.musicName === 'string' && rec.musicName.trim()
+        ? rec.musicName.trim()
+        : null,
+    musicVolume: clampAssembleNumber(
+      rec.musicVolume,
+      DEFAULT_CANVAS_ASSEMBLE_OPTIONS.musicVolume,
+      0,
+      1
+    ),
+    normalizeLoudness:
+      typeof rec.normalizeLoudness === 'boolean'
+        ? rec.normalizeLoudness
+        : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.normalizeLoudness,
+    removeWatermark:
+      typeof rec.removeWatermark === 'boolean'
+        ? rec.removeWatermark
+        : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.removeWatermark,
+    trimHeadSec: clampAssembleNumber(
+      rec.trimHeadSec,
+      DEFAULT_CANVAS_ASSEMBLE_OPTIONS.trimHeadSec,
+      0,
+      1.5
+    ),
+    trimTailSec: clampAssembleNumber(
+      rec.trimTailSec,
+      DEFAULT_CANVAS_ASSEMBLE_OPTIONS.trimTailSec,
+      0,
+      1.5
+    ),
+    endHoldSec: clampAssembleNumber(
+      rec.endHoldSec,
+      DEFAULT_CANVAS_ASSEMBLE_OPTIONS.endHoldSec,
+      0,
+      4
+    ),
+  };
+}
+
 export interface CanvasVideoNodeData extends CanvasNodeBaseData {
   nodeType: 'video';
   video: CanvasNodeMedia | null;
@@ -138,6 +332,7 @@ export interface CanvasVideoNodeData extends CanvasNodeBaseData {
   resolution: string;
   duration: string;
   maxCredits?: number | null;
+  assembleOptions?: CanvasAssembleOptions;
 }
 
 export interface CanvasAudioNodeData extends CanvasNodeBaseData {
@@ -597,6 +792,7 @@ export function createDefaultCanvasNodeData(
     resolution: '720p',
     duration: '8',
     maxCredits: null,
+    assembleOptions: { ...DEFAULT_CANVAS_ASSEMBLE_OPTIONS },
   };
 }
 
@@ -657,6 +853,9 @@ export function normalizeCanvasNodeData(
       ...base,
       nodeType,
       noteHtml: normalizeCanvasText(record.noteHtml),
+      ...(record.directorSpec !== undefined
+        ? { directorSpec: normalizeCanvasDirectorSpec(record.directorSpec) }
+        : {}),
     };
   }
 
@@ -755,6 +954,15 @@ export function normalizeCanvasNodeData(
         duration: record.duration,
       }),
       maxCredits: normalizeCanvasNumber(record.maxCredits),
+      ...(record.assembleOptions !== undefined ||
+      base.model === 'gflow-video-assemble' ||
+      record.referenceMode === 'video_assemble'
+        ? {
+            assembleOptions: normalizeCanvasAssembleOptions(
+              record.assembleOptions
+            ),
+          }
+        : {}),
     };
   }
 
@@ -805,6 +1013,9 @@ export function applyCanvasNodePatchToData(
       ...nextBase,
       nodeType: data.nodeType,
       noteHtml: patch.noteHtml === undefined ? data.noteHtml : patch.noteHtml,
+      ...(data.directorSpec !== undefined
+        ? { directorSpec: data.directorSpec }
+        : {}),
     };
   }
 
@@ -910,6 +1121,8 @@ export function applyCanvasNodePatchToData(
       aspectRatio: data.aspectRatio,
       resolution: data.resolution,
       duration: data.duration,
+      maxCredits: data.maxCredits,
+      assembleOptions: data.assembleOptions,
     };
   }
 
@@ -961,6 +1174,9 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
       ...nextBase,
       nodeType: data.nodeType,
       noteHtml: data.noteHtml,
+      ...(data.directorSpec !== undefined
+        ? { directorSpec: data.directorSpec }
+        : {}),
     };
   }
 
@@ -1009,6 +1225,8 @@ function resetCanvasNodeRuntimeState(data: CanvasNodeData): CanvasNodeData {
       aspectRatio: data.aspectRatio,
       resolution: data.resolution,
       duration: data.duration,
+      maxCredits: data.maxCredits,
+      assembleOptions: data.assembleOptions,
     };
   }
 

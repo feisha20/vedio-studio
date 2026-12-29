@@ -264,13 +264,23 @@ export function buildFlowMcpGenerateScene(
     duration = 8;
   }
 
+  const isUpscaled1080 = req.resolution === '1080p';
+  const flowResolution = isOmni
+    ? req.resolution === '360p'
+      ? '360p'
+      : req.resolution
+        ? '720p'
+        : undefined
+    : undefined;
+
   const scene: Record<string, unknown> = {
     type: 'video',
     prompt: sanitizeFlowMcpPrompt(req.prompt),
     model: modelLabel,
     aspect_ratio: aspect,
     ...(duration !== undefined ? { duration } : {}),
-    ...(isOmni && req.resolution ? { resolution: req.resolution } : {}),
+    ...(flowResolution ? { resolution: flowResolution } : {}),
+    download_quality: isUpscaled1080 ? 'upscaled' : 'original',
     ...(typeof req.maxCredits === 'number' && Number.isFinite(req.maxCredits)
       ? { max_credits: Math.max(0, Math.floor(req.maxCredits)) }
       : {}),

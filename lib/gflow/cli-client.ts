@@ -1,12 +1,18 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
-import { assembleVideosWithFfmpeg } from '@/lib/gflow/ffmpeg-assemble';
+import {
+  assembleVideosWithFfmpeg,
+  computeShotTimeline,
+  probeVideoDuration,
+  splitNarrationAcrossShots,
+  type VoiceLineInput,
+} from '@/lib/gflow/ffmpeg-assemble';
 import {
   extractGflowErrorMessage,
   type GflowAudioRequest,
@@ -192,7 +198,8 @@ export function buildVideoGenerateArgs(
   const isVeo = req.model === 'veo-lite' || req.model === 'veo-lite-lp';
 
   if (isOmni && req.resolution) {
-    args.push('--resolution', req.resolution);
+    const cliRes = req.resolution === '1080p' ? '720p' : req.resolution;
+    args.push('--resolution', cliRes);
   }
 
   if (typeof req.duration === 'number' && Number.isFinite(req.duration)) {
@@ -604,57 +611,129 @@ export function enqueueCliJob(
         await mkdir(path.dirname(payload.req.outFileAbs), { recursive: true });
 
         if (payload.kind === 'video' && payload.req.mode === 'assemble') {
-          const clips = payload.req.clips || [];
-          const args = [
-            'video',
-            'assemble',
-            ...clips,
-            '--out-file',
-            payload.req.outFileAbs,
-          ];
-          if (payload.req.music) args.push('--music', payload.req.music);
-          if (payload.req.voiceover) args.push('--voiceover', payload.req.voiceover);
-          if (payload.req.duck === false) args.push('--no-duck');
-          args.push('--json');
+          const req = payload.req;
+          const clips = req.clips || [];
+          const transition = req.transition ?? 'dissolve';
+          const transitionDuration = req.transitionDuration ?? 0.6;
+          const trimHeadSec = req.trimHeadSec ?? 0;
+          const trimTailSec = req.trimTailSec ?? 0;
 
-          let usedFallback = false;
+          const muteVoiceover = req.mixPreset === 'dialogue_original';
+          let voiceLines: VoiceLineInput[] = [];
+          let ttsDir: string | null = null;
           try {
-            const res = await runSpawnedJsonCommand({
-              bin,
-              args,
-              job,
-              timeoutMs: 10 * 60 * 1000,
-            });
+            if (
+              !muteVoiceover &&
+              req.voiceoverSync !== 'whole' &&
+              req.voiceoverText?.trim() &&
+              clips.length >= 2
+            ) {
+              try {
+                const rawDurations = await Promise.all(
+                  clips.map((c) => probeVideoDuration(c))
+                );
+                const keptDurations = rawDurations.map((d) => {
+                  const raw = Math.max(0.1, d || 1);
+                  const canTrim = raw > trimHeadSec + trimTailSec + 0.8;
+                  return canTrim ? raw - trimHeadSec - trimTailSec : raw;
+                });
+                const timeline = computeShotTimeline(
+                  keptDurations,
+                  transition,
+                  transitionDuration
+                );
+                const lines = splitNarrationAcrossShots(
+                  req.voiceoverText.trim(),
+                  clips.length
+                );
+                const activeCount = lines.filter(Boolean).length;
+                if (activeCount > 0) {
+                  ttsDir = await mkdtemp(path.join(os.tmpdir(), 'gfvs-vo-'));
+                  const built: VoiceLineInput[] = [];
+                  let doneCount = 0;
+                  for (let i = 0; i < lines.length; i++) {
+                    const line = lines[i]?.trim();
+                    if (!line) continue;
+                    if (job.cancelled) {
+                      job.status = 'cancelled';
+                      return;
+                    }
+                    doneCount += 1;
+                    job.statusMessage = `正在按分镜合成对齐旁白（${doneCount}/${activeCount}）…`;
+                    job.updatedAt = Date.now();
+                    const outAudio = path.join(ttsDir, `line-${i}.mp3`);
+                    const ttsArgs = buildVoiceTtsArgs({
+                      text: line,
+                      provider: 'edge',
+                      voice: req.voiceoverVoice || 'zh-CN-YunjianNeural',
+                      rate: req.voiceoverRate || '+0%',
+                      pitch: req.voiceoverPitch || '+0Hz',
+                      outFileRelative: `line-${i}.mp3`,
+                      outFileAbs: outAudio,
+                    });
+                    const ttsRes = await runSpawnedJsonCommand({
+                      bin,
+                      args: ttsArgs,
+                      job,
+                      timeoutMs: 90_000,
+                    });
+                    if (ttsRes.code !== 0 || !existsSync(outAudio)) {
+                      throw new Error(`分镜 ${i + 1} 旁白合成失败`);
+                    }
+                    const win = timeline.windows[i];
+                    const startSec = win.soloStart + (i === 0 ? 0.35 : 0.2);
+                    const maxDurationSec = Math.max(
+                      1.2,
+                      win.soloEnd - startSec - 0.15
+                    );
+                    built.push({
+                      file: outAudio,
+                      startSec,
+                      maxDurationSec,
+                      text: line,
+                    });
+                  }
+                  voiceLines = built;
+                }
+              } catch (ttsErr) {
+                voiceLines = [];
+                appendLog(
+                  job,
+                  `按分镜合成旁白失败，回退为整段旁白：${
+                    ttsErr instanceof Error ? ttsErr.message : String(ttsErr)
+                  }`
+                );
+              }
+            }
+
             if (job.cancelled) {
               job.status = 'cancelled';
               return;
             }
-            const parsed = parseLastJsonObject(res.stdout);
-            if (res.code === 0 && parsed && parsed.status !== 'fail') {
-              job.output = parseMediaOutputFromCliJson(
-                parsed,
-                payload.req.outFileAbs
-              );
-              job.status = 'completed';
-              job.statusMessage = '视频拼接完成（未消耗积分）';
-              job.updatedAt = Date.now();
-              return;
-            }
-            usedFallback = true;
-            appendLog(job, 'gflow video assemble 不可用（缺少 chain/av），自动切换本地 ffmpeg 拼接');
-          } catch {
-            usedFallback = true;
-            appendLog(job, '自动切换本地 ffmpeg 拼接');
-          }
 
-          if (usedFallback) {
-            job.statusMessage = '正在使用本地 FFmpeg 无积分拼接视频…';
+            job.statusMessage =
+              '正在执行电影级本地剪辑（转场 / 字幕 / 响度 / 去水印，免积分）…';
+            job.updatedAt = Date.now();
             const assembled = await assembleVideosWithFfmpeg({
               clips,
-              outFile: payload.req.outFileAbs,
-              music: payload.req.music,
-              voiceover: payload.req.voiceover,
-              duck: payload.req.duck,
+              outFile: req.outFileAbs,
+              music: req.music,
+              voiceover:
+                muteVoiceover || voiceLines.length > 0 ? null : req.voiceover,
+              voiceLines:
+                !muteVoiceover && voiceLines.length > 0 ? voiceLines : undefined,
+              voiceoverText: muteVoiceover ? null : req.voiceoverText,
+              subtitleStyle: muteVoiceover ? 'none' : (req.subtitleStyle ?? 'cinema'),
+              transition,
+              transitionDuration,
+              clipVolume: req.clipVolume,
+              musicVolume: req.musicVolume,
+              duck: req.duck,
+              normalizeLoudness: req.normalizeLoudness ?? true,
+              removeWatermark: req.removeWatermark ?? true,
+              trimHeadSec,
+              trimTailSec,
+              endHoldSec: req.endHoldSec ?? 0.8,
             });
             job.output = {
               files: [assembled.outputFile],
@@ -664,10 +743,25 @@ export function enqueueCliJob(
               quotedCredits: 0,
               warnings: [],
             };
+            const badges = [
+              `${assembled.durationSec.toFixed(1)}s`,
+              assembled.transition === 'none' ? '硬切' : '柔化转场',
+              assembled.voiceLinesAligned > 0
+                ? `${assembled.voiceLinesAligned} 镜旁白对齐`
+                : null,
+              assembled.subtitlesCount > 0 ? '中文字幕' : null,
+              assembled.watermarkRemoved ? '已去水印' : null,
+              req.normalizeLoudness !== false ? '-14 LUFS' : null,
+              '免积分',
+            ].filter(Boolean);
             job.status = 'completed';
-            job.statusMessage = `FFmpeg 拼接完成 (${assembled.durationSec.toFixed(1)}s，免积分)`;
+            job.statusMessage = `成片剪辑完成（${badges.join(' · ')}）`;
             job.updatedAt = Date.now();
             return;
+          } finally {
+            if (ttsDir) {
+              await rm(ttsDir, { recursive: true, force: true }).catch(() => {});
+            }
           }
         }
 

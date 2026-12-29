@@ -119,7 +119,40 @@ test('buildFlowMcpGenerateScene maps image, i2v, r2v, and caps cleanly', () => {
   );
   assert.equal(r2vVeoScene.duration, 8);
   assert.equal(r2vVeoScene.resolution, undefined);
+  assert.equal(r2vVeoScene.download_quality, 'original');
   assert.deepEqual(r2vVeoScene.reference_images, ['/uploads/ref1.png', 'asset:路飞']);
+
+  const omni1080Scene = buildFlowMcpGenerateScene({
+    kind: 'video',
+    req: {
+      mode: 'i2v',
+      prompt: 'cinematic pan',
+      model: 'omni-1.2-flash',
+      aspect: '16:9',
+      duration: 6,
+      resolution: '1080p',
+      outFileRelative: 'v3.mp4',
+      outFileAbs: '/tmp/v3.mp4',
+    },
+  }, { firstFrame: '/uploads/f.png' });
+  assert.equal(omni1080Scene.resolution, '720p');
+  assert.equal(omni1080Scene.download_quality, 'upscaled');
+
+  const omni360Scene = buildFlowMcpGenerateScene({
+    kind: 'video',
+    req: {
+      mode: 'i2v',
+      prompt: 'draft pan',
+      model: 'omni-1.2-flash',
+      aspect: '16:9',
+      duration: 6,
+      resolution: '360p',
+      outFileRelative: 'v4.mp4',
+      outFileAbs: '/tmp/v4.mp4',
+    },
+  }, { firstFrame: '/uploads/f.png' });
+  assert.equal(omni360Scene.resolution, '360p');
+  assert.equal(omni360Scene.download_quality, 'original');
 });
 
 test('normalizeProviderSettings accepts flow-mcp transport and URL', () => {

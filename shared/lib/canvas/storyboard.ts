@@ -1,6 +1,9 @@
 import type { GflowCharacter } from '@/lib/gflow/types';
+import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
 import {
+  DEFAULT_CANVAS_ASSEMBLE_OPTIONS,
   createDefaultCanvasNodeData,
+  type CanvasDirectorSpec,
   type CanvasNodeData,
   type SerializedCanvasEdge,
   type SerializedCanvasNode,
@@ -39,6 +42,8 @@ export interface StoryboardPlan {
   logline: string;
   voiceoverText: string;
   aspectRatio: '16:9' | '9:16';
+  imageResolution?: '1K' | '2K';
+  videoResolution?: '360p' | '720p' | '1080p';
   videoModel: string;
   voice: string;
   characters: StoryboardCharacterSpec[];
@@ -56,6 +61,19 @@ function ensureNoTextPrefix(prompt: string): string {
     return trimmed;
   }
   return `画面中不要出现任何文字：${trimmed}`;
+}
+
+export function ensureAmbientOnlyVideoPrompt(prompt: string): string {
+  const trimmed = prompt.trim();
+  if (!trimmed) return '';
+  if (
+    /(禁止.*说话|严禁.*说话|无对白|无台词|仅.*环境|纯环境|对白|台词|口播|no dialogue|no speech|ambient.*only)/i.test(
+      trimmed
+    )
+  ) {
+    return trimmed;
+  }
+  return `${trimmed.replace(/[。；;，,]+$/, '')}；仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐。`;
 }
 
 function stripLeadingAt(name: string): string {
@@ -94,7 +112,7 @@ export function buildStoryboardSystemPrompt({
   }
 5. 所有提示词字段（visualStyle、characters[].facePrompt、characters[].bodyPrompt、shots[].imagePrompt、shots[].videoPrompt、voiceoverText）必须全部使用自然流畅的【简体中文】编写，不要输出英文提示词。
 6. 角色定妆照 facePrompt 必须明确要求：纯白或纯色极简干净背景、人物居中定妆照、柔和均匀棚拍布光、无任何风景/建筑/树木/杂物/文字水印；把发型、五官、神态与主要服装写进 facePrompt，bodyPrompt 默认留空 ""（除非用户明确要求全身三视图）。
-7. 每个镜头的 imagePrompt 必须以 "画面中不要出现任何文字：" 开头，使用高质量中文描写统一画风、构图景别、环境光影与具体角色 @角色名；videoPrompt 也以 "画面中不要出现任何文字：" 开头，使用中文描写适合首帧图生视频的自然运镜与角色动作。
+7. 每个镜头的 imagePrompt 必须以 "画面中不要出现任何文字：" 开头，使用高质量中文描写统一画风、构图景别、环境光影与具体角色 @角色名；videoPrompt 也以 "画面中不要出现任何文字：" 开头，使用中文描写适合首帧图生视频的自然运镜与角色动作，并在末尾固定加上「仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐」，避免视频自带人声或配乐与旁白重叠。
 8. voiceoverText 为生动自然、适合中文口播解说的旁白全文，长度约 ${Math.max(40, targetVoChars - 20)}–${targetVoChars + 20} 字，与 ${shotCount} 个镜头节奏呼应。
 
 JSON 结构严格如下：
@@ -273,12 +291,23 @@ export function parseStoryboardPlanJson(
     throw new Error('解析到的有效镜头为空，请重试。');
   }
 
+  const rawImgRes = String(obj.imageResolution || '').toUpperCase();
+  const imageResolution: '1K' | '2K' | undefined =
+    rawImgRes === '1K' || rawImgRes === '2K' ? rawImgRes : undefined;
+  const rawVidRes = String(obj.videoResolution || '').toLowerCase();
+  const videoResolution: '360p' | '720p' | '1080p' | undefined =
+    rawVidRes === '360p' || rawVidRes === '720p' || rawVidRes === '1080p'
+      ? rawVidRes
+      : undefined;
+
   return {
     title: String(obj.title || 'AI 生成短片').trim(),
     visualStyle: String(obj.visualStyle || '').trim(),
     logline: String(obj.logline || '').trim(),
     voiceoverText: String(obj.voiceoverText || '').trim(),
     aspectRatio: defaults.aspectRatio === '9:16' ? '9:16' : '16:9',
+    ...(imageResolution ? { imageResolution } : {}),
+    ...(videoResolution ? { videoResolution } : {}),
     videoModel: defaults.videoModel || 'gflow-omni-1.2-flash',
     voice: defaults.voice || 'zh-CN-YunjianNeural',
     characters,
@@ -303,6 +332,7 @@ export function buildStoryboardCanvasSubgraph(
     existingCharacters?: GflowCharacter[];
     includeCharacters?: boolean;
     includeVoiceover?: boolean;
+    directorSpec?: Partial<CanvasDirectorSpec>;
     idPrefix?: string;
   } = {}
 ): StoryboardSubgraphResult {
@@ -311,6 +341,18 @@ export function buildStoryboardCanvasSubgraph(
   const anchorY = Math.round(options.anchorY ?? 60);
   const includeCharacters = options.includeCharacters !== false;
   const includeVoiceover = options.includeVoiceover !== false;
+  const hasVoiceover = includeVoiceover && Boolean(plan.voiceoverText.trim());
+  const effectiveAspect: '16:9' | '9:16' =
+    options.directorSpec?.aspectRatio || plan.aspectRatio || '16:9';
+  const effectiveImageRes: '1K' | '2K' =
+    options.directorSpec?.imageResolution || plan.imageResolution || '2K';
+  const effectiveVideoRes: '360p' | '720p' | '1080p' =
+    options.directorSpec?.videoResolution || plan.videoResolution || '720p';
+  const resolvedDirectorSpec: CanvasDirectorSpec = {
+    aspectRatio: effectiveAspect,
+    imageResolution: effectiveImageRes,
+    videoResolution: effectiveVideoRes,
+  };
 
   const COL_GAP = 340;
   const ROW_GAP = 250;
@@ -373,6 +415,7 @@ export function buildStoryboardCanvasSubgraph(
           .split('\n')
           .map((line) => `<p>${line}</p>`)
           .join(''),
+        directorSpec: resolvedDirectorSpec,
       } as CanvasNodeData,
     });
 
@@ -492,10 +535,17 @@ export function buildStoryboardCanvasSubgraph(
         ...imgDefaults,
         title: `分镜${shot.index} 关键帧：${shot.title}`,
         model: 'gflow-nano-banana-3',
-        aspectRatio: plan.aspectRatio,
-        resolution: '2K',
+        aspectRatio: effectiveAspect,
+        resolution: effectiveImageRes,
         prompt: shot.imagePrompt,
       } as CanvasNodeData,
+    });
+
+    const normVidSettings = normalizeCanvasVideoSettingsForModel({
+      model: plan.videoModel,
+      aspectRatio: effectiveAspect,
+      resolution: effectiveVideoRes,
+      duration: String(shot.durationSec),
     });
 
     nodes.push({
@@ -507,11 +557,13 @@ export function buildStoryboardCanvasSubgraph(
         title: `分镜${shot.index} 视频：${shot.title}（${shot.durationSec}秒）`,
         model: plan.videoModel,
         referenceMode: 'first_frame',
-        aspectRatio: plan.aspectRatio,
-        resolution: '720p',
+        aspectRatio: normVidSettings.aspectRatio,
+        resolution: normVidSettings.resolution,
         duration: String(shot.durationSec),
         maxCredits: 30,
-        prompt: shot.videoPrompt,
+        prompt: hasVoiceover
+          ? ensureAmbientOnlyVideoPrompt(shot.videoPrompt)
+          : shot.videoPrompt,
       } as CanvasNodeData,
     });
 
@@ -567,10 +619,17 @@ export function buildStoryboardCanvasSubgraph(
       title: `最终成片：《${plan.title}》（约${totalDurationSec}秒）`,
       model: 'gflow-video-assemble',
       referenceMode: 'video_assemble',
-      aspectRatio: plan.aspectRatio,
-      resolution: '720p',
+      aspectRatio: effectiveAspect,
+      resolution: effectiveVideoRes,
       maxCredits: 0,
-      prompt: `将上游 ${plan.shots.length} 段分镜视频按顺序拼接，并自动压低环境音叠加上游旁白。`,
+      assembleOptions: {
+        ...DEFAULT_CANVAS_ASSEMBLE_OPTIONS,
+        mixPreset: hasVoiceover ? 'vo_mute_clips' : 'dialogue_original',
+        clipVolume: hasVoiceover ? 0 : 1,
+      },
+      prompt: hasVoiceover
+        ? `将上游 ${plan.shots.length} 段分镜视频按顺序柔化转场拼接（默认静音原声，仅保留对齐旁白与国风字幕）。`
+        : `将上游 ${plan.shots.length} 段分镜视频按顺序柔化转场拼接（保留角色原声对白）。`,
     } as CanvasNodeData,
   });
 

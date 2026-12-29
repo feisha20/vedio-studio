@@ -54,6 +54,7 @@ export interface ResolvedCanvasNodeInputs {
   }>;
   videoInputs: Array<{
     nodeId: string;
+    title?: string;
     url: string;
     durationSec?: number;
     flowMediaId?: string | null;
@@ -62,9 +63,15 @@ export interface ResolvedCanvasNodeInputs {
   }>;
   audioInputs: Array<{
     nodeId: string;
+    title?: string;
     url: string;
     durationSec?: number;
     localPath?: string | null;
+    prompt?: string | null;
+    voice?: string | null;
+    speechRate?: string | null;
+    speechPitch?: string | null;
+    inputMode?: 'generate' | 'upload';
   }>;
   characterInputs: Array<{
     nodeId: string;
@@ -312,6 +319,7 @@ export function resolveCanvasNodeInputs(
     if (videoValue && sourceData.nodeType === 'video') {
       videoInputs.push({
         nodeId: sourceNode.id,
+        title: sourceData.title,
         url: videoValue.url,
         durationSec: videoValue.durationSec,
         flowMediaId: sourceData.video?.flowMediaId || null,
@@ -323,9 +331,15 @@ export function resolveCanvasNodeInputs(
     if (audioValue && sourceData.nodeType === 'audio') {
       audioInputs.push({
         nodeId: sourceNode.id,
+        title: sourceData.title,
         url: audioValue.url,
         durationSec: audioValue.durationSec,
         localPath: sourceData.audio?.localPath || null,
+        prompt: sourceData.prompt || null,
+        voice: sourceData.voice || null,
+        speechRate: sourceData.speechRate || null,
+        speechPitch: sourceData.speechPitch || null,
+        inputMode: sourceData.inputMode,
       });
     }
 

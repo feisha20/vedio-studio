@@ -891,7 +891,9 @@ export class GflowClient {
           aspect: req.aspect,
           out_file: req.outFileRelative,
           ...(typeof req.duration === 'number' ? { duration: req.duration } : {}),
-          ...(isOmni && req.resolution ? { resolution: req.resolution } : {}),
+          ...(isOmni && req.resolution
+            ? { resolution: req.resolution === '1080p' ? '720p' : req.resolution }
+            : {}),
           ...(req.mode === 'i2v' && req.initialFrame
             ? { initial_frame: req.initialFrame }
             : {}),

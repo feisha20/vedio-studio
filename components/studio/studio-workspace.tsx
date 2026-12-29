@@ -62,6 +62,7 @@ import {
   type CanvasAgentActionSummary,
 } from '@/shared/lib/canvas/agent-actions';
 import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
+import { normalizeCanvasVideoSettingsForModel } from '@/shared/lib/canvas/model-options';
 import {
   computePipelineExecutionPlan,
   countDownstreamRunnableNodes,
@@ -86,6 +87,7 @@ import {
   applyCanvasNodePatchToData,
   createDefaultCanvasNodeData,
   normalizeCanvasNodeData,
+  type CanvasDirectorSpec,
   type CanvasDocumentRecord,
   type CanvasNodeData,
   type CanvasNodePatch,
@@ -1101,6 +1103,74 @@ function StudioWorkspaceInner({
     [scheduleSave]
   );
 
+  const handleApplyDirectorSpec = useCallback(
+    (noteNodeId: string, spec: CanvasDirectorSpec) => {
+      pushHistory();
+      let updatedCount = 0;
+      setRawNodes((prev) =>
+        prev.map((node) => {
+          if (node.id === noteNodeId) {
+            return {
+              ...node,
+              data: normalizeCanvasNodeData(node.type, {
+                ...(node.data || {}),
+                directorSpec: spec,
+              }),
+            };
+          }
+          if (node.type === 'image') {
+            updatedCount += 1;
+            return {
+              ...node,
+              data: normalizeCanvasNodeData(node.type, {
+                ...(node.data || {}),
+                aspectRatio: spec.aspectRatio,
+                resolution: spec.imageResolution,
+              }),
+            };
+          }
+          if (node.type === 'video') {
+            const cur = normalizeCanvasNodeData(node.type, node.data);
+            if (cur.nodeType !== 'video') return node;
+            const isAssemble =
+              cur.model === 'gflow-video-assemble' ||
+              cur.referenceMode === 'video_assemble';
+            updatedCount += 1;
+            if (isAssemble) {
+              return {
+                ...node,
+                data: normalizeCanvasNodeData(node.type, {
+                  ...(node.data || {}),
+                  aspectRatio: spec.aspectRatio,
+                  resolution: spec.videoResolution,
+                }),
+              };
+            }
+            const normalized = normalizeCanvasVideoSettingsForModel({
+              model: cur.model,
+              aspectRatio: spec.aspectRatio,
+              resolution: spec.videoResolution,
+              duration: cur.duration,
+            });
+            return {
+              ...node,
+              data: normalizeCanvasNodeData(node.type, {
+                ...(node.data || {}),
+                ...normalized,
+              }),
+            };
+          }
+          return node;
+        })
+      );
+      scheduleSave();
+      toast.success(
+        `已同步全画布 ${updatedCount} 个分镜节点（${spec.aspectRatio} · 图${spec.imageResolution} · 视频${spec.videoResolution}）`
+      );
+    },
+    [pushHistory, scheduleSave]
+  );
+
   const handleAddNode = useCallback(
     (type: CanvasNodeType) => {
       pushHistory();
@@ -1936,16 +2006,23 @@ function StudioWorkspaceInner({
             onGenerateCharacterTurnaround={handleGenerateCharacterTurnaround}
             onOpenStoryboardForNode={(id, initialText) => {
               const node = rawNodesRef.current.find((n) => n.id === id);
-              const title = node
-                ? normalizeCanvasNodeData(node.type, node.data).title
-                : '该节点';
+              const normalized = node
+                ? normalizeCanvasNodeData(node.type, node.data)
+                : null;
+              const title = normalized?.title || '该节点';
+              const spec =
+                normalized?.nodeType === 'note' ? normalized.directorSpec : undefined;
+              const specHint = spec
+                ? `全局规格：画幅 ${spec.aspectRatio}，关键帧 ${spec.imageResolution}，视频 ${spec.videoResolution}。`
+                : '';
               setAiPanelOpen(true);
               setAiQueuedPrompt({
                 id: Date.now(),
-                text: `请基于节点「${title}」（ID: ${id}）的内容拆解为 4 镜头分镜画布（使用 expand_storyboard，sourceNodeId 设为 "${id}"），包含角色、关键帧、视频、旁白和拼接，先不要运行。\n\n${initialText.slice(0, 600)}`,
+                text: `请基于节点「${title}」（ID: ${id}）的内容拆解为 4 镜头分镜画布（使用 expand_storyboard，sourceNodeId 设为 "${id}"），包含角色、关键帧、视频、旁白和拼接，先不要运行。${specHint}\n\n${initialText.slice(0, 600)}`,
                 autoSend: true,
               });
             }}
+            onApplyDirectorSpec={handleApplyDirectorSpec}
             onOpenStoryboardDialog={() => {
               setAiPanelOpen(true);
               setAiQueuedPrompt({

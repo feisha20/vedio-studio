@@ -256,6 +256,7 @@ export function serializeCanvasContextForAgent(
     if (d.nodeType === 'note') {
       const txt = stripHtml(d.noteHtml);
       if (txt) entry.noteText = truncate(txt, 220);
+      if (d.directorSpec) entry.directorSpec = d.directorSpec;
     } else if (d.nodeType === 'text') {
       if (d.plainText.trim()) entry.plainText = truncate(d.plainText, 240);
     } else if (d.nodeType === 'character') {
@@ -334,6 +335,8 @@ export function buildCanvasAgentPrompt({
     "logline": "一句话梗概",
     "voiceoverText": "生动中文旁白（按总时长约 3.5-4 字/秒）",
     "aspectRatio": "16:9",
+    "imageResolution": "1K",
+    "videoResolution": "720p",
     "videoModel": "gflow-omni-1.2-flash",
     "voice": "zh-CN-YunjianNeural",
     "characters": [
@@ -382,6 +385,8 @@ export function buildCanvasAgentPrompt({
 - 所有生成内容（标题、视觉风格、角色 facePrompt、图片/视频提示词、旁白、回复）必须全部使用【简体中文】，不要输出英文提示词。
 - 创建角色时，facePrompt 必须强调「纯白干净无杂物背景、棚拍均匀布光、人物居中、无风景与多余元素」，避免复杂背景影响人物一致性。
 - 生图/生视频提示词必须以 "画面中不要出现任何文字：" 开头。
+- 若展开的分镜包含旁白（includeVoiceover: true），每个镜头的 videoPrompt 末尾必须加上「仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐」，避免视频自带人声/配乐与旁白冲突。
+- 视频清晰度支持 360p（试跑省分，1分/秒）、720p（标准，3分/秒）、1080p（720p生成+免费超分）；图片支持 1K / 2K。若源导演节点已有 directorSpec，请尊重其画幅与清晰度。
 - 若用户只是询问建议、讨论想法而不要求修改画布，返回 "actions": []。
 - 绝对不要编造不存在的节点 ID。
 
@@ -767,6 +772,15 @@ export function applyCanvasAgentActions(
         edges = [];
       }
 
+      const srcNoteData =
+        srcNode && srcNode.type === 'note'
+          ? normalizeCanvasNodeData('note', srcNode.data)
+          : null;
+      const inheritedDirectorSpec =
+        srcNoteData && srcNoteData.nodeType === 'note'
+          ? srcNoteData.directorSpec
+          : undefined;
+
       const sub = buildStoryboardCanvasSubgraph(action.plan, {
         anchorX,
         anchorY,
@@ -775,6 +789,17 @@ export function applyCanvasAgentActions(
         existingCharacters: ctx.existingCharacters,
         includeCharacters: action.includeCharacters,
         includeVoiceover: action.includeVoiceover,
+        directorSpec: inheritedDirectorSpec
+          ? {
+              aspectRatio: inheritedDirectorSpec.aspectRatio,
+              imageResolution:
+                action.plan.imageResolution ||
+                inheritedDirectorSpec.imageResolution,
+              videoResolution:
+                action.plan.videoResolution ||
+                inheritedDirectorSpec.videoResolution,
+            }
+          : undefined,
       });
 
       nodes.push(...sub.nodes);

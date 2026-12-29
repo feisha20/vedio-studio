@@ -8,8 +8,10 @@ import {
 import {
   buildStoryboardCanvasSubgraph,
   buildStoryboardSystemPrompt,
+  ensureAmbientOnlyVideoPrompt,
   parseStoryboardPlanJson,
 } from '../shared/lib/canvas/storyboard';
+import { normalizeCanvasAssembleOptions } from '../shared/lib/canvas/types';
 import type { SerializedCanvasGraph } from '../shared/lib/canvas/types';
 
 test('computePipelineExecutionPlan orders DAG stages, skips succeeded/uploaded, estimates credits, and detects cycles', () => {
@@ -179,4 +181,54 @@ test('parseStoryboardPlanJson and buildStoryboardCanvasSubgraph handle fences, r
     .filter((e) => e.target === 'test-sb-img-1')
     .map((e) => e.source);
   assert.deepEqual(img1Sources, ['test-sb-char-2']);
+});
+
+test('silent-foley guard, directorSpec inheritance, and assemble mixPreset defaults', () => {
+  const guarded = ensureAmbientOnlyVideoPrompt('画面中不要出现任何文字：刘备踏雪前行');
+  assert.match(guarded, /严禁人物开口说话/);
+  assert.equal(ensureAmbientOnlyVideoPrompt(guarded), guarded);
+  assert.equal(
+    ensureAmbientOnlyVideoPrompt('角色开口说对白：久仰先生大名'),
+    '角色开口说对白：久仰先生大名'
+  );
+
+  const plan = parseStoryboardPlanJson(
+    JSON.stringify({
+      title: '试跑测试',
+      voiceoverText: '旁白测试内容。',
+      shots: [
+        { title: '镜头一', durationSec: 6, imagePrompt: '画面一', videoPrompt: '运镜一' },
+      ],
+    }),
+    { aspectRatio: '16:9', videoModel: 'gflow-omni-1.2-flash', voice: 'zh-CN-YunjianNeural' }
+  );
+  const sub = buildStoryboardCanvasSubgraph(plan, {
+    idPrefix: 'ds',
+    directorSpec: {
+      aspectRatio: '9:16',
+      imageResolution: '1K',
+      videoResolution: '360p',
+    },
+  });
+  const brief = sub.nodes.find((n) => n.id === 'ds-brief');
+  assert.deepEqual(brief?.data?.directorSpec, {
+    aspectRatio: '9:16',
+    imageResolution: '1K',
+    videoResolution: '360p',
+  });
+  const img = sub.nodes.find((n) => n.id === 'ds-img-1');
+  assert.equal(img?.data?.aspectRatio, '9:16');
+  assert.equal(img?.data?.resolution, '1K');
+  const vid = sub.nodes.find((n) => n.id === 'ds-vid-1');
+  assert.equal(vid?.data?.aspectRatio, '9:16');
+  assert.equal(vid?.data?.resolution, '360p');
+  assert.match(String(vid?.data?.prompt || ''), /严禁人物开口说话/);
+
+  const fin = sub.nodes.find((n) => n.id === 'ds-vid-final');
+  const asm = normalizeCanvasAssembleOptions(fin?.data?.assembleOptions);
+  assert.equal(asm.mixPreset, 'vo_mute_clips');
+  assert.equal(asm.clipVolume, 0);
+
+  assert.equal(normalizeCanvasAssembleOptions({ clipVolume: 0.2 }).mixPreset, 'vo_light_ambience');
+  assert.equal(normalizeCanvasAssembleOptions({ clipVolume: 1 }).mixPreset, 'dialogue_original');
 });

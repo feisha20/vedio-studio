@@ -57,14 +57,18 @@ import {
   normalizeCanvasImageSettingsForModel,
   normalizeCanvasVideoSettingsForModel,
 } from '@/shared/lib/canvas/model-options';
-import type {
-  CanvasAudioNodeData,
-  CanvasCharacterNodeData,
-  CanvasImageNodeData,
-  CanvasNodeData,
-  CanvasNodeMedia,
-  CanvasNodeType,
-  CanvasVideoNodeData,
+import {
+  normalizeCanvasAssembleOptions,
+  normalizeCanvasDirectorSpec,
+  type CanvasAssembleOptions,
+  type CanvasAudioNodeData,
+  type CanvasCharacterNodeData,
+  type CanvasDirectorSpec,
+  type CanvasImageNodeData,
+  type CanvasNodeData,
+  type CanvasNodeMedia,
+  type CanvasNodeType,
+  type CanvasVideoNodeData,
 } from '@/shared/lib/canvas/types';
 import { getMediaDisplayUrl } from '@/shared/lib/media-url';
 import {
@@ -107,6 +111,7 @@ interface StudioInspectorProps {
   onGenerateCharacterTurnaround?: (nodeId: string) => void;
   onOpenStoryboardForNode?: (nodeId: string, initialText: string) => void;
   onOpenStoryboardDialog?: () => void;
+  onApplyDirectorSpec?: (noteNodeId: string, spec: CanvasDirectorSpec) => void;
   isExecuting: boolean;
   onUpdateNode: (nodeId: string, patch: Partial<CanvasNodeData>) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -165,6 +170,7 @@ export function StudioInspector({
   onGenerateCharacterTurnaround,
   onOpenStoryboardForNode,
   onOpenStoryboardDialog,
+  onApplyDirectorSpec,
   isExecuting,
   onUpdateNode,
   onDeleteNode,
@@ -176,9 +182,11 @@ export function StudioInspector({
   onPreviewMedia,
 }: StudioInspectorProps) {
   const [uploading, setUploading] = useState(false);
+  const [uploadingBgm, setUploadingBgm] = useState(false);
   const [polishing, setPolishing] = useState(false);
   const [customModelMode, setCustomModelMode] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const bgmInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!selectedNodeId || !selectedNodeData) {
     const total = Object.values(nodeCounts).reduce((a, b) => a + b, 0);
@@ -317,6 +325,38 @@ export function StudioInspector({
     isExecuting ||
     selectedNodeData.status === 'running' ||
     selectedNodeData.status === 'queued';
+
+  const handleUploadBgm = async (file: File) => {
+    if (selectedNodeData.nodeType !== 'video') return;
+    try {
+      setUploadingBgm(true);
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch('/api/storage/upload-audio', {
+        method: 'POST',
+        body: formData,
+      });
+      const json = await res.json();
+      if (!res.ok || json.code !== 0 || !json.data?.media?.url) {
+        throw new Error(json.message || 'BGM 上传失败');
+      }
+      const prevOpts = normalizeCanvasAssembleOptions(
+        selectedNodeData.assembleOptions
+      );
+      onUpdateNode(selectedNodeId, {
+        assembleOptions: {
+          ...prevOpts,
+          musicUrl: String(json.data.media.url),
+          musicName: file.name,
+        },
+      } as Partial<CanvasNodeData>);
+      toast.success(`已添加 BGM：${file.name}`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'BGM 上传失败');
+    } finally {
+      setUploadingBgm(false);
+    }
+  };
 
   const handleUploadFile = async (file: File) => {
     const nodeType = selectedNodeData.nodeType;
@@ -564,21 +604,161 @@ export function StudioInspector({
 
         {/* NOTE */}
         {selectedNodeData.nodeType === 'note' ? (
-          <div className="space-y-1.5">
-            <Label htmlFor="ins-note" className="text-[11px] font-medium text-slate-600">
-              备注内容（连线到下游可作为提示词上下文）
-            </Label>
-            <Textarea
-              id="ins-note"
-              value={noteHtmlToText(selectedNodeData.noteHtml)}
-              onChange={(e) =>
+          <div className="space-y-2.5">
+            <div className="space-y-1.5">
+              <Label htmlFor="ins-note" className="text-[11px] font-medium text-slate-600">
+                备注内容（连线到下游可作为提示词上下文）
+              </Label>
+              <Textarea
+                id="ins-note"
+                value={noteHtmlToText(selectedNodeData.noteHtml)}
+                onChange={(e) =>
+                  onUpdateNode(selectedNodeId, {
+                    noteHtml: textToNoteHtml(e.target.value),
+                  } as Partial<CanvasNodeData>)
+                }
+                placeholder="写下镜头要求、风格参考、禁止项等…"
+                className="studio-scroll min-h-[150px] resize-y border-amber-200 bg-amber-50/40 text-xs leading-5 text-slate-900 placeholder:text-slate-400"
+              />
+            </div>
+
+            {(() => {
+              const spec = normalizeCanvasDirectorSpec(
+                selectedNodeData.directorSpec
+              );
+              const updateSpec = (patch: Partial<CanvasDirectorSpec>) => {
                 onUpdateNode(selectedNodeId, {
-                  noteHtml: textToNoteHtml(e.target.value),
-                } as Partial<CanvasNodeData>)
-              }
-              placeholder="写下镜头要求、风格参考、禁止项等…"
-              className="studio-scroll min-h-[180px] resize-y border-amber-200 bg-amber-50/40 text-xs leading-5 text-slate-900 placeholder:text-slate-400"
-            />
+                  directorSpec: { ...spec, ...patch },
+                } as Partial<CanvasNodeData>);
+              };
+              const applyPreset = (patch: Partial<CanvasDirectorSpec>) => {
+                const next = { ...spec, ...patch };
+                if (onApplyDirectorSpec) {
+                  onApplyDirectorSpec(selectedNodeId, next);
+                } else {
+                  updateSpec(patch);
+                }
+              };
+              return (
+                <div className="space-y-2 rounded-lg border border-amber-200/90 bg-amber-50/50 p-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold text-amber-950">
+                      全局画幅与清晰度
+                    </span>
+                    <span className="text-[10px] text-amber-700/90">
+                      单节点可独立微调
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset({
+                          imageResolution: '1K',
+                          videoResolution: '360p',
+                        })
+                      }
+                      className="inline-flex h-7 items-center justify-center rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:border-amber-400 hover:bg-amber-50"
+                    >
+                      试跑省分 · 1K/360p
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        applyPreset({
+                          imageResolution: '2K',
+                          videoResolution: '1080p',
+                        })
+                      }
+                      className="inline-flex h-7 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-medium text-indigo-700 transition hover:bg-indigo-100"
+                    >
+                      精出高清 · 2K/1080p
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div className="space-y-1">
+                      <Label className="text-[10px] font-medium text-slate-600">
+                        画幅
+                      </Label>
+                      <Select
+                        value={spec.aspectRatio}
+                        onValueChange={(value) =>
+                          updateSpec({
+                            aspectRatio: value as '16:9' | '9:16',
+                          })
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="border-slate-200 bg-white text-slate-900">
+                          <SelectItem value="16:9" className="text-xs">16:9 横屏</SelectItem>
+                          <SelectItem value="9:16" className="text-xs">9:16 竖屏</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] font-medium text-slate-600">
+                        关键帧
+                      </Label>
+                      <Select
+                        value={spec.imageResolution}
+                        onValueChange={(value) =>
+                          updateSpec({
+                            imageResolution: value as '1K' | '2K',
+                          })
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="border-slate-200 bg-white text-slate-900">
+                          <SelectItem value="1K" className="text-xs">1K 试跑</SelectItem>
+                          <SelectItem value="2K" className="text-xs">2K 高清</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <div className="space-y-1">
+                      <Label className="text-[10px] font-medium text-slate-600">
+                        视频
+                      </Label>
+                      <Select
+                        value={spec.videoResolution}
+                        onValueChange={(value) =>
+                          updateSpec({
+                            videoResolution: value as '360p' | '720p' | '1080p',
+                          })
+                        }
+                      >
+                        <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent className="border-slate-200 bg-white text-slate-900">
+                          <SelectItem value="360p" className="text-xs">360p 试跑</SelectItem>
+                          <SelectItem value="720p" className="text-xs">720p 标准</SelectItem>
+                          <SelectItem value="1080p" className="text-xs">1080p 超分</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {onApplyDirectorSpec ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onApplyDirectorSpec(selectedNodeId, spec)}
+                      className="h-7 w-full border-amber-300 bg-white text-[11px] font-medium text-amber-900 hover:bg-amber-100/70"
+                    >
+                      同步到全画布分镜节点
+                    </Button>
+                  ) : null}
+                </div>
+              );
+            })()}
+
             {onOpenStoryboardForNode ? (
               <Button
                 type="button"
@@ -1684,7 +1864,14 @@ export function StudioInspector({
                                   selectedNodeData.model
                                 ).map((item) => (
                                   <SelectItem key={item} value={item} className="text-xs">
-                                    {item}
+                                    {item === '360p'
+                                      ? '360p（试跑 · 1分/秒）'
+                                      : item === '720p'
+                                        ? '720p（标准 · 3分/秒）'
+                                        : item === '1080p' &&
+                                            selectedNodeData.model.startsWith('gflow-')
+                                          ? '1080p（免费超分）'
+                                          : item}
                                   </SelectItem>
                                 ))}
                               </SelectContent>
@@ -1756,9 +1943,353 @@ export function StudioInspector({
                         ) : null}
                       </>
                     ) : (
-                      <div className="col-span-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 text-[11px] leading-4 text-emerald-800">
-                        将按连线顺序拼接上游视频，若有上游音频将自动混音并压低环境音（本地 FFmpeg，0 积分）。
-                      </div>
+                      (() => {
+                        const opts = normalizeCanvasAssembleOptions(
+                          selectedNodeData.assembleOptions
+                        );
+                        const updateAssemble = (
+                          patch: Partial<CanvasAssembleOptions>
+                        ) => {
+                          onUpdateNode(selectedNodeId, {
+                            assembleOptions: {
+                              ...opts,
+                              ...patch,
+                            },
+                          } as Partial<CanvasNodeData>);
+                        };
+                        return (
+                          <div className="col-span-2 space-y-2 rounded-lg border border-emerald-200/90 bg-emerald-50/40 p-2.5">
+                            <div className="flex items-center justify-between">
+                              <span className="text-[11px] font-semibold text-emerald-900">
+                                专业成片剪辑参数
+                              </span>
+                              <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-medium text-emerald-800">
+                                免积分
+                              </span>
+                            </div>
+
+                            <div className="space-y-1">
+                              <Label className="text-[10px] font-medium text-slate-600">
+                                混音预设（防止人声重叠）
+                              </Label>
+                              <div className="grid grid-cols-3 gap-1">
+                                {(
+                                  [
+                                    {
+                                      id: 'vo_mute_clips',
+                                      label: '旁白·静音原声',
+                                      clipVolume: 0,
+                                    },
+                                    {
+                                      id: 'vo_light_ambience',
+                                      label: '旁白+环境音',
+                                      clipVolume: 0.2,
+                                    },
+                                    {
+                                      id: 'dialogue_original',
+                                      label: '角色原声对白',
+                                      clipVolume: 1,
+                                    },
+                                  ] as const
+                                ).map((preset) => {
+                                  const active = opts.mixPreset === preset.id;
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      onClick={() =>
+                                        updateAssemble({
+                                          mixPreset: preset.id,
+                                          clipVolume: preset.clipVolume,
+                                        })
+                                      }
+                                      className={`rounded-md border px-1 py-1 text-[10px] font-medium transition ${
+                                        active
+                                          ? 'border-emerald-500 bg-emerald-600 text-white'
+                                          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                      }`}
+                                    >
+                                      {preset.label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                              {opts.mixPreset === 'dialogue_original' ? (
+                                <p className="text-[10px] leading-3.5 text-emerald-800">
+                                  保留分镜原声并自动屏蔽全局旁白，避免人声重叠。
+                                </p>
+                              ) : null}
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  镜头转场
+                                </Label>
+                                <Select
+                                  value={opts.transition}
+                                  onValueChange={(value) =>
+                                    updateAssemble({
+                                      transition:
+                                        value as CanvasAssembleOptions['transition'],
+                                    })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="dissolve" className="text-xs">柔和叠化</SelectItem>
+                                    <SelectItem value="fade" className="text-xs">淡入淡出</SelectItem>
+                                    <SelectItem value="fadeblack" className="text-xs">黑场过渡</SelectItem>
+                                    <SelectItem value="smoothleft" className="text-xs">丝滑横推</SelectItem>
+                                    <SelectItem value="none" className="text-xs">硬切（无转场）</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  转场时长
+                                </Label>
+                                <Select
+                                  value={String(opts.transitionDuration)}
+                                  disabled={opts.transition === 'none'}
+                                  onValueChange={(value) =>
+                                    updateAssemble({
+                                      transitionDuration: Number(value),
+                                    })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900 disabled:opacity-50">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="0.3" className="text-xs">0.3 秒</SelectItem>
+                                    <SelectItem value="0.5" className="text-xs">0.5 秒</SelectItem>
+                                    <SelectItem value="0.6" className="text-xs">0.6 秒（推荐）</SelectItem>
+                                    <SelectItem value="0.8" className="text-xs">0.8 秒</SelectItem>
+                                    <SelectItem value="1" className="text-xs">1.0 秒</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  旁白对时
+                                </Label>
+                                <Select
+                                  value={opts.voiceoverSync}
+                                  onValueChange={(value) =>
+                                    updateAssemble({
+                                      voiceoverSync:
+                                        value as CanvasAssembleOptions['voiceoverSync'],
+                                    })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="per_shot" className="text-xs">按分镜自动对时</SelectItem>
+                                    <SelectItem value="whole" className="text-xs">整段连续播</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  中文字幕
+                                </Label>
+                                <Select
+                                  value={opts.subtitleStyle}
+                                  onValueChange={(value) =>
+                                    updateAssemble({
+                                      subtitleStyle:
+                                        value as CanvasAssembleOptions['subtitleStyle'],
+                                    })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="cinema" className="text-xs">国风宋体</SelectItem>
+                                    <SelectItem value="modern" className="text-xs">现代黑体</SelectItem>
+                                    <SelectItem value="none" className="text-xs">不加字幕</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  原片环境音
+                                </Label>
+                                <Select
+                                  value={String(opts.clipVolume)}
+                                  onValueChange={(value) =>
+                                    updateAssemble({ clipVolume: Number(value) })
+                                  }
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="0" className="text-xs">0% 静音</SelectItem>
+                                    <SelectItem value="0.2" className="text-xs">20%</SelectItem>
+                                    <SelectItem value="0.35" className="text-xs">35%（推荐）</SelectItem>
+                                    <SelectItem value="0.6" className="text-xs">60%</SelectItem>
+                                    <SelectItem value="1" className="text-xs">100%</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+
+                              <div className="space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  首尾微裁
+                                </Label>
+                                <Select
+                                  value={String(opts.trimHeadSec)}
+                                  onValueChange={(value) => {
+                                    const sec = Number(value);
+                                    updateAssemble({
+                                      trimHeadSec: sec,
+                                      trimTailSec: sec,
+                                    });
+                                  }}
+                                >
+                                  <SelectTrigger className="h-7 w-full border-slate-300 bg-white text-[11px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="0" className="text-xs">不裁切</SelectItem>
+                                    <SelectItem value="0.2" className="text-xs">首尾各 0.2s</SelectItem>
+                                    <SelectItem value="0.4" className="text-xs">首尾各 0.4s</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                            </div>
+
+                            {/* BGM Row */}
+                            <div className="space-y-1 border-t border-emerald-200/70 pt-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  BGM 背景配乐
+                                </Label>
+                                <Select
+                                  value={String(opts.musicVolume)}
+                                  onValueChange={(value) =>
+                                    updateAssemble({ musicVolume: Number(value) })
+                                  }
+                                >
+                                  <SelectTrigger className="h-6 w-[74px] border-slate-300 bg-white text-[10px] text-slate-900">
+                                    <SelectValue />
+                                  </SelectTrigger>
+                                  <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="0.15" className="text-xs">15%</SelectItem>
+                                    <SelectItem value="0.22" className="text-xs">22%</SelectItem>
+                                    <SelectItem value="0.3" className="text-xs">30%</SelectItem>
+                                    <SelectItem value="0.45" className="text-xs">45%</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <input
+                                  ref={bgmInputRef}
+                                  type="file"
+                                  accept="audio/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    const file = e.target.files?.[0];
+                                    if (file) void handleUploadBgm(file);
+                                    e.target.value = '';
+                                  }}
+                                />
+                                <button
+                                  type="button"
+                                  disabled={uploadingBgm}
+                                  onClick={() => bgmInputRef.current?.click()}
+                                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-300 bg-white px-2 text-[11px] font-medium text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
+                                >
+                                  {uploadingBgm ? (
+                                    <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+                                  ) : (
+                                    <Upload className="size-3" aria-hidden="true" />
+                                  )}
+                                  {opts.musicUrl ? '更换' : '上传 BGM'}
+                                </button>
+                                {opts.musicUrl ? (
+                                  <div className="flex min-w-0 flex-1 items-center justify-between gap-1 rounded-md border border-emerald-200 bg-white px-2 py-1 text-[10px] text-slate-700">
+                                    <span className="truncate">
+                                      {opts.musicName || '已上传配乐'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label="移除 BGM"
+                                      onClick={() =>
+                                        updateAssemble({
+                                          musicUrl: null,
+                                          musicName: null,
+                                        })
+                                      }
+                                      className="shrink-0 text-slate-400 hover:text-red-500"
+                                    >
+                                      <X className="size-3" aria-hidden="true" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="truncate text-[10px] text-slate-400">
+                                    也可连入第 2 个音频节点作为 BGM
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* Enhancement Toggles */}
+                            <div className="flex flex-wrap gap-x-3 gap-y-1.5 border-t border-emerald-200/70 pt-2 text-[11px] text-slate-700">
+                              <label className="inline-flex cursor-pointer items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={opts.normalizeLoudness}
+                                  onChange={(e) =>
+                                    updateAssemble({
+                                      normalizeLoudness: e.target.checked,
+                                    })
+                                  }
+                                  className="size-3.5 rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>响度统一 (-14 LUFS)</span>
+                              </label>
+                              <label className="inline-flex cursor-pointer items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={opts.removeWatermark}
+                                  onChange={(e) =>
+                                    updateAssemble({
+                                      removeWatermark: e.target.checked,
+                                    })
+                                  }
+                                  className="size-3.5 rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>自动去 AI 水印</span>
+                              </label>
+                              <label className="inline-flex cursor-pointer items-center gap-1">
+                                <input
+                                  type="checkbox"
+                                  checked={opts.endHoldSec > 0}
+                                  onChange={(e) =>
+                                    updateAssemble({
+                                      endHoldSec: e.target.checked ? 0.8 : 0,
+                                    })
+                                  }
+                                  className="size-3.5 rounded border-slate-300 text-indigo-600"
+                                />
+                                <span>片尾定格渐黑</span>
+                              </label>
+                            </div>
+                          </div>
+                        );
+                      })()
                     )}
                   </div>
                 ) : null}

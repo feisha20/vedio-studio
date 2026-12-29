@@ -1,4 +1,10 @@
 import type { GflowBrowserVisibility, GflowTransportMode } from '@/lib/types';
+import type {
+  CanvasAssembleMixPreset,
+  CanvasAssembleSubtitleStyle,
+  CanvasAssembleTransition,
+  CanvasAssembleVoiceoverSync,
+} from '@/shared/lib/canvas/types';
 
 export interface GflowConfig {
   transport: GflowTransportMode;
@@ -118,7 +124,7 @@ export interface GflowVideoRequest {
   model: GflowVideoModel;
   aspect: '16:9' | '9:16';
   duration?: number | null;
-  resolution?: '360p' | '720p' | null;
+  resolution?: '360p' | '720p' | '1080p' | null;
   initialFrame?: string | null;
   endFrame?: string | null;
   referenceImages?: string[];
@@ -129,6 +135,22 @@ export interface GflowVideoRequest {
   music?: string | null;
   voiceover?: string | null;
   duck?: boolean;
+  mixPreset?: CanvasAssembleMixPreset;
+  transition?: CanvasAssembleTransition;
+  transitionDuration?: number;
+  voiceoverSync?: CanvasAssembleVoiceoverSync;
+  voiceoverText?: string | null;
+  voiceoverVoice?: string | null;
+  voiceoverRate?: string | null;
+  voiceoverPitch?: string | null;
+  subtitleStyle?: CanvasAssembleSubtitleStyle;
+  clipVolume?: number;
+  musicVolume?: number;
+  normalizeLoudness?: boolean;
+  removeWatermark?: boolean;
+  trimHeadSec?: number;
+  trimTailSec?: number;
+  endHoldSec?: number;
   maxCredits?: number | null;
   projectId?: string | null;
   projectName?: string | null;

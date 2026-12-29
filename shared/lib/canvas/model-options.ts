@@ -55,7 +55,8 @@ const GFLOW_VEO_LITE_MODELS = [
 ] as const;
 const GFLOW_VIDEO_ASSEMBLE_MODEL = 'gflow-video-assemble';
 const GFLOW_VIDEO_ASPECT_RATIO_OPTIONS = ['16:9', '9:16'] as const;
-const GFLOW_OMNI_RESOLUTION_OPTIONS = ['720p', '360p'] as const;
+const GFLOW_OMNI_RESOLUTION_OPTIONS = ['720p', '360p', '1080p'] as const;
+const GFLOW_VEO_RESOLUTION_OPTIONS = ['720p', '1080p'] as const;
 const GFLOW_OMNI_FLASH_DURATION_OPTIONS = Array.from(
   { length: 13 },
   (_, index) => String(index + 3)
@@ -173,6 +174,7 @@ const VIDEO_MODELS_WITH_SCENELESS_DURATION = new Set<string>([
 const VIDEO_MODELS_WITH_SCENELESS_RESOLUTION = new Set<string>([
   GFLOW_OMNI_FLASH_MODEL,
   GFLOW_OMNI_MODEL,
+  ...GFLOW_VEO_LITE_MODELS,
   GEMINI_OMNI_VIDEO_MODEL,
   'sora-2-pro',
   KLING_30_MOTION_CONTROL_MODEL,
@@ -467,6 +469,14 @@ export function getCanvasVideoResolutionOptions(
 
   if (model === GFLOW_OMNI_FLASH_MODEL || model === GFLOW_OMNI_MODEL) {
     return [...GFLOW_OMNI_RESOLUTION_OPTIONS];
+  }
+
+  if (
+    GFLOW_VEO_LITE_MODELS.includes(
+      model as (typeof GFLOW_VEO_LITE_MODELS)[number]
+    )
+  ) {
+    return [...GFLOW_VEO_RESOLUTION_OPTIONS];
   }
 
   if (model === GEMINI_OMNI_VIDEO_MODEL) {
