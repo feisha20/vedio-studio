@@ -98,6 +98,7 @@ interface StudioTopbarProps {
   localCliProvider?: 'codex' | 'agy';
   localImageProvider?: 'codex' | 'agy';
   outputFolder?: string | null;
+  comfyuiQualityMode?: 'turbo' | 'high';
   onOpenOutputFolder?: () => void;
   onSwitchCanvasVideoEngine?: (engine: 'gflow' | 'comfyui') => void;
   onApplyLocalCliToCanvas?: () => void;
@@ -161,6 +162,7 @@ export function StudioTopbar({
   runtimeMode = 'flow',
   localCliProvider = 'codex',
   localImageProvider = 'codex',
+  comfyuiQualityMode = 'turbo',
   outputFolder,
   onOpenOutputFolder,
   onSwitchCanvasVideoEngine,
@@ -712,7 +714,7 @@ export function StudioTopbar({
               className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-cyan-800 transition hover:bg-white"
             >
               <span className="size-1.5 rounded-full bg-cyan-500" aria-hidden="true" />
-              MiniMax H3
+              {comfyuiQualityMode === 'high' ? 'MiniMax H3 · 20步高精' : 'MiniMax H3'}
             </button>
             {onApplyLocalCliToCanvas ? (
               <button

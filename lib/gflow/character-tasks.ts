@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import type { GflowCharacter } from '@/lib/gflow/types';
+import { pruneFinishedMapEntries } from '@/lib/memory-prune';
 
 export interface CharacterAsyncTaskState {
   taskId: string;
@@ -42,7 +43,9 @@ export function startCharacterAsyncTask(
     updatedAt: Date.now(),
   };
 
-  getCharTaskMap().set(taskId, state);
+  const charMap = getCharTaskMap();
+  pruneFinishedMapEntries(charMap, { maxFinished: 40, ttlMs: 30 * 60 * 1000 });
+  charMap.set(taskId, state);
 
   void runner({
     isCanceled: () => Boolean(state.canceled),

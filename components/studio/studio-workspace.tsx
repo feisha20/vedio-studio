@@ -255,6 +255,7 @@ function StudioWorkspaceInner({
   const [runtimeMode, setRuntimeMode] = useState<'flow' | 'hybrid-comfyui' | 'local-cli'>('flow');
   const [localCliProvider, setLocalCliProvider] = useState<'codex' | 'agy'>('codex');
   const [localImageProvider, setLocalImageProvider] = useState<'codex' | 'agy'>('codex');
+  const [comfyuiQualityMode, setComfyuiQualityMode] = useState<'turbo' | 'high'>('turbo');
   const [outputFolder, setOutputFolder] = useState<string | null>(
     initialCanvas.outputFolder || null
   );
@@ -402,6 +403,7 @@ function StudioWorkspaceInner({
         if (s.localImageProvider === 'codex' || s.localImageProvider === 'agy') {
           setLocalImageProvider(s.localImageProvider);
         }
+        setComfyuiQualityMode(s.comfyuiQualityMode === 'high' ? 'high' : 'turbo');
         const nextEngine = nextMode === 'flow' ? 'gflow' : 'comfyui';
         videoEngineRef.current = nextEngine;
         setVideoEngine(nextEngine);
@@ -416,6 +418,7 @@ function StudioWorkspaceInner({
     setRuntimeMode(localSettings.runtimeMode);
     setLocalCliProvider(localSettings.localCliProvider);
     setLocalImageProvider(localSettings.localImageProvider);
+    setComfyuiQualityMode(localSettings.comfyuiQualityMode === 'high' ? 'high' : 'turbo');
     if (localSettings.videoEngine === 'comfyui') {
       videoEngineRef.current = 'comfyui';
       setVideoEngine('comfyui');
@@ -2761,6 +2764,7 @@ function StudioWorkspaceInner({
         runtimeMode={runtimeMode}
         localCliProvider={localCliProvider}
         localImageProvider={localImageProvider}
+        comfyuiQualityMode={comfyuiQualityMode}
         outputFolder={outputFolder}
         onOpenOutputFolder={() => void handleOpenOutputFolder()}
         onApplyLocalCliToCanvas={handleApplyLocalCliToCanvas}
@@ -2770,6 +2774,7 @@ function StudioWorkspaceInner({
             setRuntimeMode(saved.runtimeMode);
             setLocalCliProvider(saved.localCliProvider);
             setLocalImageProvider(saved.localImageProvider);
+            setComfyuiQualityMode(saved.comfyuiQualityMode === 'high' ? 'high' : 'turbo');
           }
           if (
             saved?.videoEngine &&

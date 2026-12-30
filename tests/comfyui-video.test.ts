@@ -396,10 +396,29 @@ User request:
   });
   assert.match(t2v, /^integrated_multimodal_description: \[Shot 1\] 35mm 电影感中近景缓慢推进/);
   assert.match(t2v, /no dialogue, no voiceover, no narration/);
-  assert.match(t2v, /non_diegetic_music: N\/A$/);
+  assert.doesNotMatch(t2v, /Strictly visual scene only/i);
+  assert.match(t2v, /\n\noverall_soundscape:/);
+  assert.match(t2v, /\n\nnon_diegetic_music: N\/A$/);
   assert.doesNotMatch(t2v, /Context from connected text nodes/);
   assert.doesNotMatch(t2v, /User request/);
   assert.doesNotMatch(t2v, /画面中不要出现任何文字/);
+
+  const foley = prepareComfyVideoPrompt({
+    rawPrompt: '画面中不要出现任何文字：同一球馆内侧向跟拍。保留一次清楚的运球声和急促的球鞋摩擦声，不加入配乐。',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: true,
+  });
+  assert.match(foley, /\n\noverall_soundscape:.*保留一次清楚的运球声和急促的球鞋摩擦声/);
+  assert.doesNotMatch(foley, /overall_soundscape:.*不加入配乐/);
+  assert.match(foley, /\n\nnon_diegetic_music: N\/A$/);
+
+  const withMusic = prepareComfyVideoPrompt({
+    rawPrompt: '咖啡厅窗边女生微笑。加入咖啡厅轻柔背景音乐和轻微杯碟声。',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: true,
+  });
+  assert.match(withMusic, /\n\noverall_soundscape:.*咖啡厅轻柔背景音乐和轻微杯碟声/);
+  assert.match(withMusic, /\n\nnon_diegetic_music:.*咖啡厅轻柔背景音乐/);
 
   const i2v = prepareComfyVideoPrompt({
     rawPrompt: '画面中不要出现任何文字：微风吹拂窗帘',
@@ -433,6 +452,58 @@ User request:
     }),
     manual
   );
+});
+
+test('injectComfyWorkflowInputs bypasses Turbo LoRA and switches to 20 steps in high quality mode', () => {
+  const wf = {
+    '1': {
+      class_type: 'UNETLoader',
+      inputs: { unet_name: 'minimax_h3_fl2va_pruned_int8_convrot.safetensors', weight_dtype: 'default' },
+    },
+    '2': {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: {
+        model: ['1', 0],
+        lora_name: 'minimax_h3_fl2v_turbo_8step_v1.2_768p_comfyui_bf16.safetensors',
+        strength_model: 1.0,
+      },
+      _meta: { title: 'MiniMax-H3 Turbo 8-Step v1.2' },
+    },
+    '12': {
+      class_type: 'MiniMaxH3ImageToVideo',
+      inputs: { width: 1280, height: 736, length: 124 },
+    },
+    '15': {
+      class_type: 'BasicScheduler',
+      inputs: { model: ['23', 0], scheduler: 'simple', steps: 8, denoise: 1.0 },
+      _meta: { title: 'Scheduler (8 Steps Simple)' },
+    },
+    '22': {
+      class_type: 'ModelAttentionBackend',
+      inputs: { model: ['2', 0], attention: 'comfy kitchen attention' },
+    },
+    '23': {
+      class_type: 'MiniMaxH3SigmaShift',
+      inputs: { model: ['22', 0], shift_video: 12.0, shift_audio: 3.0 },
+    },
+  };
+
+  const turboOut = injectComfyWorkflowInputs(wf, {
+    prompt: 'test',
+    qualityMode: 'turbo',
+  });
+  assert.ok(turboOut['2']);
+  assert.deepEqual(turboOut['22'].inputs.model, ['2', 0]);
+  assert.equal(turboOut['15'].inputs.steps, 8);
+
+  const highOut = injectComfyWorkflowInputs(wf, {
+    prompt: 'test',
+    qualityMode: 'high',
+  });
+  assert.equal(highOut['2'], undefined);
+  assert.deepEqual(highOut['22'].inputs.model, ['1', 0]);
+  assert.equal(highOut['15'].inputs.steps, 20);
+  assert.match(String(highOut['15']._meta?.title || ''), /20 Steps/);
 });
 
 test('ComfyUI monitor parsers handle crystools, queue status, executing labels, and step progress', () => {

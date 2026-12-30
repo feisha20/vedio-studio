@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { parseAgyPrintJsonOutput, resolveAgyCliPath } from '@/lib/agy/client';
 import { runCodexExecSync } from '@/lib/codex/client';
+import { pruneFinishedMapEntries } from '@/lib/memory-prune';
 import { LOCAL_MEDIA_ROOT, resolveOutputRoot } from '@/lib/storage/local';
 import type { LocalCliProvider } from '@/lib/types';
 
@@ -42,6 +43,61 @@ function getRegistry(): Map<string, CliImageTaskRecord> {
     globalForCliImg.__localCliImageTasks = new Map();
   }
   return globalForCliImg.__localCliImageTasks;
+}
+
+export interface ClassifiedCliImageFailure {
+  isTransient: boolean;
+  message: string;
+}
+
+export function classifyCliImageFailure(
+  text: string,
+  provider: LocalCliProvider
+): ClassifiedCliImageFailure | null {
+  const raw = String(text || '').trim();
+  if (!raw) return null;
+
+  const isCapacityOrTransient =
+    /\b(?:503|429)\b|UNAVAILABLE|No capacity available|RESOURCE_EXHAUSTED|rate[\s_-]*limit|overloaded|temporarily unavailable|ECONNRESET|ETIMEDOUT/i.test(
+      raw
+    );
+  if (!isCapacityOrTransient) return null;
+
+  const modelMatch = raw.match(/model\s+([a-zA-Z0-9._-]+)/i);
+  const modelHint = modelMatch?.[1] ? `（${modelMatch[1]}）` : '';
+  const codeHint = /\b429\b|RESOURCE_EXHAUSTED|rate[\s_-]*limit/i.test(raw)
+    ? 'HTTP 429 限流'
+    : 'HTTP 503 容量紧张';
+
+  const providerLabel =
+    provider === 'agy' ? 'Antigravity 生图服务' : 'Codex 生图服务';
+  const altLabel =
+    provider === 'agy'
+      ? '「Codex CLI · 原生生图」'
+      : '「Antigravity CLI · 原生生图」';
+
+  return {
+    isTransient: true,
+    message: `${providerLabel}${modelHint}当前${codeHint}，已自动重试仍无空闲算力；请稍后重试，或在右侧将模型切换为${altLabel}继续生成。`,
+  };
+}
+
+function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new Error('已取消'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error('已取消'));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export function extractSavedImagePathFromText(text: string): string | null {
@@ -411,7 +467,9 @@ export function submitCliImageAsyncTask({
     durationSeconds: null,
     abortController,
   };
-  getRegistry().set(taskId, record);
+  const reg = getRegistry();
+  pruneFinishedMapEntries(reg, { maxFinished: 40, ttlMs: 30 * 60 * 1000 });
+  reg.set(taskId, record);
 
   const effectiveOutputRoot = resolveOutputRoot(outputRoot);
   const fullPrompt = buildCliImageGenerationPrompt({
@@ -426,50 +484,94 @@ export function submitCliImageAsyncTask({
 
   const runPromise = (async () => {
     await mkdir(path.dirname(targetAbsPath), { recursive: true });
-    let responseText = '';
-
-    if (provider === 'codex') {
-      const res = await runCodexExecSync({
-        cliPath: codexCliPath,
-        prompt: fullPrompt,
-        model: codexModel,
-        cwd: process.cwd(),
-        addDirs: [effectiveOutputRoot, LOCAL_MEDIA_ROOT],
-        imagePaths: referenceImages.map((r) => r.absPath),
-        sandboxMode: 'danger-full-access',
-        timeoutSec: Math.max(codexTimeoutSec || 300, 180),
-        signal: abortController.signal,
-        onStatus: (hint) => {
-          if (record.status === 'running') {
-            record.statusMessage = hint;
-          }
-        },
-      });
-      responseText = res.text;
-    } else {
-      const res = await runAgyImageSubagentSync({
-        cliPath: agyCliPath,
-        prompt: fullPrompt,
-        model: agyModel,
-        addDirs: [effectiveOutputRoot, LOCAL_MEDIA_ROOT],
-        timeoutSec: Math.max(agyTimeoutSec || 300, 180),
-        signal: abortController.signal,
-      });
-      responseText = res.text;
-    }
-
     const codexGenDir = path.join(os.homedir(), '.codex', 'generated_images');
     const agyBrainDir = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
-    const saved = await resolveGeneratedImageOutput({
-      targetAbsPath,
-      responseText,
-      startedAtMs,
-      extraScanDirs:
-        provider === 'codex'
-          ? [codexGenDir]
-          : [agyBrainDir],
-    });
-    return saved;
+    const retryDelaysMs = [6_000, 14_000];
+    const maxAttempts = retryDelaysMs.length + 1;
+    let lastError: Error | null = null;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      let responseText = '';
+      try {
+        if (provider === 'codex') {
+          const res = await runCodexExecSync({
+            cliPath: codexCliPath,
+            prompt: fullPrompt,
+            model: codexModel,
+            cwd: process.cwd(),
+            addDirs: [effectiveOutputRoot, LOCAL_MEDIA_ROOT],
+            imagePaths: referenceImages.map((r) => r.absPath),
+            sandboxMode: 'danger-full-access',
+            timeoutSec: Math.max(codexTimeoutSec || 300, 180),
+            signal: abortController.signal,
+            onStatus: (hint) => {
+              if (record.status === 'running') {
+                record.statusMessage = hint;
+              }
+            },
+          });
+          responseText = res.text;
+        } else {
+          const res = await runAgyImageSubagentSync({
+            cliPath: agyCliPath,
+            prompt: fullPrompt,
+            model: agyModel,
+            addDirs: [effectiveOutputRoot, LOCAL_MEDIA_ROOT],
+            timeoutSec: Math.max(agyTimeoutSec || 300, 180),
+            signal: abortController.signal,
+          });
+          responseText = res.text;
+        }
+
+        const classified = classifyCliImageFailure(responseText, provider);
+        if (classified) {
+          throw Object.assign(new Error(classified.message), {
+            __isTransient: classified.isTransient,
+          });
+        }
+
+        const saved = await resolveGeneratedImageOutput({
+          targetAbsPath,
+          responseText,
+          startedAtMs,
+          extraScanDirs:
+            provider === 'codex'
+              ? [codexGenDir]
+              : [agyBrainDir],
+        });
+        return saved;
+      } catch (err) {
+        if (abortController.signal.aborted) {
+          throw err;
+        }
+        const rawErrMsg = err instanceof Error ? err.message : String(err);
+        const classified = classifyCliImageFailure(rawErrMsg, provider);
+        const isTransient = Boolean(
+          (err as { __isTransient?: boolean } | null)?.__isTransient ||
+            classified?.isTransient
+        );
+        lastError = classified
+          ? new Error(classified.message)
+          : err instanceof Error
+            ? err
+            : new Error(rawErrMsg);
+
+        if (isTransient && attempt < maxAttempts) {
+          const waitMs = retryDelaysMs[attempt - 1];
+          const waitSec = Math.round(waitMs / 1000);
+          record.statusMessage = `服务端容量紧张，${waitSec} 秒后自动第 ${attempt + 1}/${maxAttempts} 次重试…`;
+          await sleepWithAbort(waitMs, abortController.signal);
+          record.statusMessage =
+            provider === 'codex'
+              ? `正在第 ${attempt + 1}/${maxAttempts} 次重试 Codex CLI（image_gen）…`
+              : `正在第 ${attempt + 1}/${maxAttempts} 次重试 Antigravity CLI（image-generator）…`;
+          continue;
+        }
+        throw lastError;
+      }
+    }
+
+    throw lastError || new Error('CLI 生图失败');
   })();
 
   void runPromise

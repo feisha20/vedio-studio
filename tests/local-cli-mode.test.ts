@@ -11,8 +11,10 @@ import {
 } from '../lib/codex/client';
 import {
   buildCliImageGenerationPrompt,
+  classifyCliImageFailure,
   extractSavedImagePathFromText,
 } from '../lib/local-cli/image-tasks';
+import { pruneFinishedMapEntries } from '../lib/memory-prune';
 import {
   DEFAULT_PROVIDER_SETTINGS,
   normalizeProviderSettings,
@@ -37,7 +39,10 @@ import {
   normalizeCanvasImageSettingsForModel,
   syncImageTextForMode,
 } from '../shared/lib/canvas/model-options';
-import { computePipelineExecutionPlan } from '../shared/lib/canvas/pipeline';
+import {
+  computePipelineExecutionPlan,
+  selectNextPipelineDispatch,
+} from '../shared/lib/canvas/pipeline';
 import type { SerializedCanvasGraph } from '../shared/lib/canvas/types';
 
 test('output directory helpers sanitize Chinese names, build paths, resolve URLs, and block traversal', () => {
@@ -265,4 +270,96 @@ test('local-cli templates, model helpers, and autonomous agent media hydration p
     (imgNode?.data?.image as { url?: string } | undefined)?.url,
     '/api/media/output/demo-1234/images/cat.png'
   );
+});
+
+test('pruneFinishedMapEntries evicts expired and excess finished entries while keeping running tasks', () => {
+  const now = 1_000_000_000;
+  const map = new Map<string, { status: string; finishedAt?: number }>([
+    ['run-1', { status: 'running' }],
+    ['pend-1', { status: 'pending' }],
+    ['old-1', { status: 'completed', finishedAt: now - 60 * 60 * 1000 }],
+    ['recent-1', { status: 'completed', finishedAt: now - 10_000 }],
+    ['recent-2', { status: 'failed', finishedAt: now - 5_000 }],
+    ['recent-3', { status: 'completed', finishedAt: now - 1_000 }],
+  ]);
+
+  const removed = pruneFinishedMapEntries(map, {
+    maxFinished: 2,
+    ttlMs: 30 * 60 * 1000,
+    nowMs: now,
+  });
+
+  assert.equal(removed, 2); // old-1 (expired) + recent-1 (oldest excess)
+  assert.equal(map.has('run-1'), true);
+  assert.equal(map.has('pend-1'), true);
+  assert.equal(map.has('old-1'), false);
+  assert.equal(map.has('recent-1'), false);
+  assert.equal(map.has('recent-2'), true);
+  assert.equal(map.has('recent-3'), true);
+});
+
+test('buildCanvasAgentPrompt includes multimodal image and video attachment metadata', () => {
+  const prompt = buildCanvasAgentPrompt({
+    message: '分析这两份素材',
+    canvasContext: '{}',
+    attachments: [
+      {
+        kind: 'image',
+        name: 'ref.png',
+        localPath: '/tmp/data/media/uploads/images/ref.png',
+        url: '/api/media/local/uploads/images/ref.png',
+      },
+      {
+        kind: 'video',
+        name: 'clip.mp4',
+        localPath: '/tmp/data/media/uploads/videos/clip.mp4',
+        url: '/api/media/local/uploads/videos/clip.mp4',
+        durationSec: 6.5,
+      },
+    ],
+  });
+  assert.match(prompt, /用户本轮附带素材（共 2 个）/);
+  assert.match(prompt, /ref\.png/);
+  assert.match(prompt, /clip\.mp4/);
+  assert.match(prompt, /时长 6\.5s/);
+});
+
+test('selectNextPipelineDispatch serializes local CLI image nodes while allowing audio in parallel', () => {
+  const decisions = selectNextPipelineDispatch(
+    [
+      { nodeId: 'img-2', nodeType: 'image', status: 'pending', executionLane: 'local' },
+      { nodeId: 'img-3', nodeType: 'image', status: 'pending', executionLane: 'local' },
+      { nodeId: 'aud-1', nodeType: 'audio', status: 'pending', executionLane: 'local' },
+    ],
+    { maxLocalConcurrency: 2, localRunningCount: 0 }
+  );
+  const localDecision = decisions.find((d) => d.kind === 'local');
+  assert.deepEqual(localDecision, { kind: 'local', nodeIds: ['img-2', 'aud-1'] });
+
+  const whileImgRunning = selectNextPipelineDispatch(
+    [
+      { nodeId: 'img-2', nodeType: 'image', status: 'running', executionLane: 'local' },
+      { nodeId: 'img-3', nodeType: 'image', status: 'pending', executionLane: 'local' },
+      { nodeId: 'aud-1', nodeType: 'audio', status: 'pending', executionLane: 'local' },
+    ],
+    { maxLocalConcurrency: 2, localRunningCount: 1 }
+  );
+  assert.deepEqual(
+    whileImgRunning.find((d) => d.kind === 'local'),
+    { kind: 'local', nodeIds: ['aud-1'] }
+  );
+});
+
+test('classifyCliImageFailure translates HTTP 503 No capacity for gemini-nano-banana-3 clearly', () => {
+  const err = classifyCliImageFailure(
+    '调用 image-generator 子代理生成图片失败：HTTP 503 UNAVAILABLE: No capacity available for model gemini-nano-banana-3 on the server',
+    'agy'
+  );
+  assert.ok(err);
+  assert.equal(err.isTransient, true);
+  assert.match(err.message, /gemini-nano-banana-3/);
+  assert.match(err.message, /HTTP 503/);
+  assert.match(err.message, /Codex CLI/);
+
+  assert.equal(classifyCliImageFailure('正常生成完毕 {"savedPath":"/tmp/a.png"}', 'agy'), null);
 });

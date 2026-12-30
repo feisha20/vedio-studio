@@ -579,6 +579,16 @@ export function enqueueCliJob(
 ): { taskId: string; status: 'pending' } {
   const taskId = `cli-${randomUUID()}`;
   const profileKey = config.profile || 'default';
+  const jobMap = getJobMap();
+  for (const [id, existing] of jobMap.entries()) {
+    if (
+      existing.status !== 'pending' &&
+      existing.status !== 'running' &&
+      Date.now() - existing.updatedAt > 30 * 60 * 1000
+    ) {
+      jobMap.delete(id);
+    }
+  }
   const job: CliJobState = {
     taskId,
     profileKey,

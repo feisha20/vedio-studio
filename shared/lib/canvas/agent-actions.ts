@@ -318,6 +318,7 @@ export function buildCanvasAgentPrompt({
   localImageProvider = 'codex',
   creativeMode = 'fast',
   outputDirAbs,
+  attachments = [],
 }: {
   message: string;
   history?: CanvasAgentHistoryMessage[];
@@ -327,6 +328,13 @@ export function buildCanvasAgentPrompt({
   localImageProvider?: 'codex' | 'agy';
   creativeMode?: 'fast' | 'autonomous';
   outputDirAbs?: string;
+  attachments?: Array<{
+    kind: 'image' | 'video';
+    name: string;
+    localPath?: string | null;
+    url: string;
+    durationSec?: number | null;
+  }>;
 }): string {
   const isLocalCli = runtimeMode === 'local-cli';
   const defaultVideoModel =
@@ -351,6 +359,19 @@ export function buildCanvasAgentPrompt({
   - 严禁用 SVG/HTML/Canvas 手绘占位图，也不要调用 Google Flow MCP（\`flow_*\`）。
 - 若你生成了图片/角色定妆照/音频/视频文件，可在对应 \`add_node\` 或 \`update_node\` 动作里直接填入绝对路径字段 \`imagePath\`、\`avatarPath\`、\`audioPath\` 或 \`videoPath\`，系统会自动把产物挂载到画布节点上！
 - 任何创作脚本/设定文档也可同步保存到 \`${outputDirAbs}/agent/\`。`
+      : '';
+  const attachmentsBlock =
+    attachments.length > 0
+      ? `\n【用户本轮附带素材（共 ${attachments.length} 个）】\n${attachments
+          .map((a, idx) => {
+            const typeLabel = a.kind === 'video' ? '视频' : '图片';
+            const durLabel =
+              a.kind === 'video' && typeof a.durationSec === 'number'
+                ? ` · 时长 ${a.durationSec.toFixed(1)}s`
+                : '';
+            return `- 素材 ${idx + 1} [${typeLabel}${durLabel}] ${a.name}\n  localPath: ${a.localPath || '(仅 URL)'}\n  url: ${a.url}`;
+          })
+          .join('\n')}\n- 若附带的是参考图片/视频，可结合视觉内容进行分析、拆解或生成提示词；如需把素材直接挂到画布节点，可在 add_node / update_node 中填入对应 imagePath / avatarPath / videoPath（原样使用上方 localPath）。\n`
       : '';
   const recentHistory = history
     .slice(-8)
@@ -445,7 +466,7 @@ ${autonomousHint}
 【当前画布状态】
 ${canvasContext}
 
-${recentHistory ? `【近期对话】\n${recentHistory}\n` : ''}
+${recentHistory ? `【近期对话】\n${recentHistory}\n` : ''}${attachmentsBlock}
 【用户最新指令】
 ${message.trim()}`;
 }

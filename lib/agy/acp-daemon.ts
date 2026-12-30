@@ -10,7 +10,7 @@ import type {
   AgyTokenUsage,
 } from '@/lib/agy/types';
 
-const IDLE_SHUTDOWN_MS = 30 * 60 * 1000;
+const IDLE_SHUTDOWN_MS = 15 * 60 * 1000;
 const MAX_IMAGE_BLOCKS = 6;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 const DEFAULT_ACP_TIMEOUT_SEC = 180;

@@ -1,6 +1,12 @@
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, stat, unlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 import {
   normalizeAgyModelForExecution,
@@ -13,9 +19,12 @@ import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import {
   ensureCanvasOutputDirs,
   guessMimeTypeFromPath,
+  importLocalFileIntoMediaDir,
   importLocalFileIntoOutputDir,
+  isInsideLocalMediaRoot,
   isInsideOutputRoot,
   LOCAL_MEDIA_ROOT,
+  resolveLocalMediaPathFromUrl,
   resolveOutputRoot,
   resolveSafeOutputMediaPath,
   sanitizeOutputFileStem,
@@ -60,6 +69,17 @@ async function hydrateLocalMediaFromPath({
   const info = await stat(cleaned).catch(() => null);
   if (!info || !info.isFile() || info.size < 64) {
     return null;
+  }
+  if (isInsideLocalMediaRoot(cleaned)) {
+    const imported = await importLocalFileIntoMediaDir(cleaned);
+    return {
+      url: imported.url,
+      source: 'uploaded',
+      assetId: imported.key,
+      mimeType: imported.mimeType,
+      size: imported.size,
+      localPath: imported.absPath,
+    };
   }
   const root = resolveOutputRoot(customRoot);
   if (isInsideOutputRoot(cleaned, customRoot)) {
@@ -143,6 +163,7 @@ export async function POST(
   const { canvasId } = await params;
   const encoder = new TextEncoder();
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  const tempPreviewFiles: string[] = [];
 
   const stream = new ReadableStream({
     async start(controller) {
@@ -177,14 +198,35 @@ export async function POST(
           model?: string;
           engine?: 'agy' | 'codex';
           creativeMode?: 'fast' | 'autonomous';
+          attachments?: Array<{
+            kind?: 'image' | 'video';
+            name?: string;
+            url?: string;
+            mimeType?: string;
+            size?: number;
+            durationSec?: number | null;
+          }>;
         };
 
-        const message = String(body.message || '').trim();
-        if (!message) {
-          send('error', { message: '请输入要让 AI 导演执行的指令。' });
+        const rawAttachments = Array.isArray(body.attachments)
+          ? body.attachments.filter(
+              (a) =>
+                a &&
+                (a.kind === 'image' || a.kind === 'video') &&
+                typeof a.url === 'string' &&
+                a.url.trim()
+            )
+          : [];
+
+        const rawMessage = String(body.message || '').trim();
+        if (!rawMessage && rawAttachments.length === 0) {
+          send('error', { message: '请输入指令，或粘贴/上传图片或视频素材。' });
           close();
           return;
         }
+        const message =
+          rawMessage ||
+          '请分析我附带的参考素材，并结合当前画布给出建议或挂载到合适节点。';
 
         const settings = await readProviderSettingsFromCookie();
         const engine: 'agy' | 'codex' =
@@ -253,6 +295,67 @@ export async function POST(
           existingCharacters,
         });
 
+        const resolvedAttachments: Array<{
+          kind: 'image' | 'video';
+          name: string;
+          localPath: string | null;
+          url: string;
+          durationSec?: number | null;
+        }> = [];
+        const attachedImagePaths: string[] = [];
+
+        for (const att of rawAttachments.slice(0, 6)) {
+          const url = String(att.url || '').trim();
+          const kind = att.kind === 'video' ? 'video' : 'image';
+          const name = String(att.name || (kind === 'video' ? '参考视频' : '参考图片')).trim();
+          const localPath = resolveLocalMediaPathFromUrl(url, settings.outputDirRoot);
+          resolvedAttachments.push({
+            kind,
+            name,
+            localPath,
+            url,
+            durationSec:
+              typeof att.durationSec === 'number' ? att.durationSec : null,
+          });
+          if (!localPath || !existsSync(localPath)) continue;
+          if (kind === 'image') {
+            attachedImagePaths.push(localPath);
+          } else {
+            // Extract a compact 4-frame contact strip so vision models can inspect video content
+            const tmpStrip = path.join(
+              os.tmpdir(),
+              `vs-chat-vid-${randomUUID().slice(0, 8)}.png`
+            );
+            try {
+              const dur =
+                typeof att.durationSec === 'number' && att.durationSec > 0
+                  ? att.durationSec
+                  : 8;
+              const fps = (4 / Math.max(1, dur)).toFixed(4);
+              await execFileAsync(
+                'ffmpeg',
+                [
+                  '-y',
+                  '-i',
+                  localPath,
+                  '-vf',
+                  `fps=${fps},scale=320:-2,tile=4x1`,
+                  '-frames:v',
+                  '1',
+                  tmpStrip,
+                ],
+                { timeout: 15_000 }
+              );
+              if (existsSync(tmpStrip)) {
+                tempPreviewFiles.push(tmpStrip);
+                attachedImagePaths.push(tmpStrip);
+              }
+            } catch {
+              // Non-fatal: still pass the raw video localPath in prompt text
+            }
+          }
+        }
+
         const prompt = buildCanvasAgentPrompt({
           message,
           history: Array.isArray(body.history) ? body.history : [],
@@ -262,6 +365,7 @@ export async function POST(
           localImageProvider: settings.localImageProvider,
           creativeMode,
           outputDirAbs,
+          attachments: resolvedAttachments,
         });
 
         send('status', {
@@ -303,6 +407,7 @@ export async function POST(
             addDirs: outputDirAbs
               ? [outputDirAbs, LOCAL_MEDIA_ROOT]
               : [LOCAL_MEDIA_ROOT],
+            imagePaths: attachedImagePaths.length > 0 ? attachedImagePaths : undefined,
             sandboxMode:
               creativeMode === 'autonomous' ? 'danger-full-access' : 'read-only',
             timeoutSec:
@@ -334,6 +439,11 @@ export async function POST(
             cliPath: settings.agyCliPath,
             prompt,
             model,
+            imageLocalPaths:
+              attachedImagePaths.length > 0 ? attachedImagePaths : undefined,
+            addDirs: outputDirAbs
+              ? [outputDirAbs, LOCAL_MEDIA_ROOT]
+              : [LOCAL_MEDIA_ROOT],
             timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
             signal: request.signal,
           });
@@ -487,6 +597,9 @@ export async function POST(
             error instanceof Error ? error.message : 'AI 导演处理失败，请重试。',
         });
       } finally {
+        for (const tmp of tempPreviewFiles) {
+          await unlink(tmp).catch(() => {});
+        }
         close();
       }
     },

@@ -2,12 +2,14 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ArrowUp,
   CheckCircle2,
   FastForward,
+  Film,
   LoaderCircle,
   PanelLeftClose,
+  Paperclip,
   RotateCcw,
-  SendHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -43,11 +45,24 @@ export interface StudioAiCreatedFile {
   mimeType: string;
 }
 
+export interface StudioAiAttachment {
+  id: string;
+  kind: 'image' | 'video';
+  name: string;
+  url: string;
+  mimeType?: string;
+  size?: number;
+  durationSec?: number | null;
+  uploading?: boolean;
+  previewUrl?: string;
+}
+
 export interface StudioAiChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: number;
+  attachments?: StudioAiAttachment[];
   actionSummaries?: CanvasAgentActionSummary[];
   createdFiles?: StudioAiCreatedFile[];
   didMutateCanvas?: boolean;
@@ -179,16 +194,30 @@ export function StudioAiPanel({
     else setSelectedAgyModel(next);
   };
   const [ignoreSelection, setIgnoreSelection] = useState(false);
+  const [attachments, setAttachments] = useState<StudioAiAttachment[]>([]);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [elapsedSec, setElapsedSec] = useState(0);
 
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const blobUrlsRef = useRef<Set<string>>(new Set());
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const handledQueuedIdRef = useRef<number | null>(null);
   const loadedKeyRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const urls = blobUrlsRef.current;
+    return () => {
+      for (const u of urls) {
+        URL.revokeObjectURL(u);
+      }
+      urls.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (runtimeMode === 'local-cli') {
@@ -231,7 +260,17 @@ export function StudioAiPanel({
   useEffect(() => {
     if (loadedKeyRef.current !== storageKey) return;
     try {
-      localStorage.setItem(storageKey, JSON.stringify(messages.slice(-30)));
+      const sanitized = messages.slice(-30).map((m) =>
+        m.attachments
+          ? {
+              ...m,
+              attachments: m.attachments.map(
+                ({ previewUrl: _p, uploading: _u, ...rest }) => rest
+              ),
+            }
+          : m
+      );
+      localStorage.setItem(storageKey, JSON.stringify(sanitized));
     } catch {
       // ignore quota error
     }
@@ -253,17 +292,145 @@ export function StudioAiPanel({
     return () => clearInterval(timer);
   }, [streaming]);
 
+  const uploadFiles = useCallback(async (rawFiles: File[]) => {
+    if (!rawFiles || rawFiles.length === 0) return;
+    const valid = rawFiles.filter((file) => {
+      const isImg =
+        file.type.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name);
+      const isVid =
+        file.type.startsWith('video/') ||
+        /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+      if (!isImg && !isVid) {
+        toast.error(`暂不支持的文件类型：${file.name || file.type}`);
+        return false;
+      }
+      if (isImg && file.size > 10 * 1024 * 1024) {
+        toast.error(`图片过大（上限 10MB）：${file.name}`);
+        return false;
+      }
+      if (isVid && file.size > 100 * 1024 * 1024) {
+        toast.error(`视频过大（上限 100MB）：${file.name}`);
+        return false;
+      }
+      return true;
+    });
+
+    if (valid.length === 0) return;
+    const remaining = Math.max(0, 6 - attachments.length);
+    if (remaining === 0) {
+      toast.error('单条消息最多附带 6 个图片或视频素材');
+      return;
+    }
+    const batch = valid.slice(0, remaining);
+
+    for (const file of batch) {
+      const isVideo =
+        file.type.startsWith('video/') ||
+        /\.(mp4|mov|webm|m4v)$/i.test(file.name);
+      const kind: 'image' | 'video' = isVideo ? 'video' : 'image';
+      const id = `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const safeName =
+        file.name && file.name !== 'image.png'
+          ? file.name
+          : isVideo
+            ? `pasted-video-${Date.now().toString(36)}.mp4`
+            : `pasted-image-${Date.now().toString(36)}.png`;
+      const previewUrl = kind === 'image' ? URL.createObjectURL(file) : undefined;
+      if (previewUrl) blobUrlsRef.current.add(previewUrl);
+
+      setAttachments((prev) => [
+        ...prev,
+        {
+          id,
+          kind,
+          name: safeName,
+          url: '',
+          mimeType: file.type || (isVideo ? 'video/mp4' : 'image/png'),
+          size: file.size,
+          uploading: true,
+          previewUrl,
+        },
+      ]);
+
+      try {
+        const fd = new FormData();
+        fd.append('file', file, safeName);
+        const endpoint = isVideo
+          ? '/api/canvas/uploads/videos'
+          : '/api/canvas/uploads/images';
+        const res = await fetch(endpoint, { method: 'POST', body: fd });
+        const json = await res.json();
+        if (!res.ok || json.code !== 0 || !json.data?.media?.url) {
+          throw new Error(json.message || '上传失败');
+        }
+        const media = json.data.media as {
+          url: string;
+          mimeType?: string;
+          size?: number;
+          durationSec?: number | null;
+        };
+        setAttachments((prev) =>
+          prev.map((att) =>
+            att.id === id
+              ? {
+                  ...att,
+                  url: media.url,
+                  mimeType: media.mimeType || att.mimeType,
+                  size: media.size ?? att.size,
+                  durationSec: media.durationSec ?? null,
+                  uploading: false,
+                }
+              : att
+          )
+        );
+      } catch (err) {
+        if (previewUrl) {
+          URL.revokeObjectURL(previewUrl);
+          blobUrlsRef.current.delete(previewUrl);
+        }
+        setAttachments((prev) => prev.filter((att) => att.id !== id));
+        toast.error(
+          `${safeName} 上传失败：${err instanceof Error ? err.message : '网络错误'}`
+        );
+      }
+    }
+  }, [attachments.length]);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachments((prev) => {
+      const target = prev.find((a) => a.id === id);
+      if (target?.previewUrl) {
+        URL.revokeObjectURL(target.previewUrl);
+        blobUrlsRef.current.delete(target.previewUrl);
+      }
+      return prev.filter((a) => a.id !== id);
+    });
+  }, []);
+
+  const readyAttachments = attachments.filter((a) => !a.uploading && a.url);
+  const hasUploading = attachments.some((a) => a.uploading);
+
   const sendMessage = useCallback(
     async (rawText: string) => {
       const text = rawText.trim();
-      if (!text || streaming || sendingRef.current) return;
+      const outgoingAttachments = attachments
+        .filter((a) => !a.uploading && a.url)
+        .map(({ previewUrl: _p, uploading: _u, ...rest }) => rest);
+
+      if ((!text && outgoingAttachments.length === 0) || streaming || hasUploading || sendingRef.current) {
+        return;
+      }
       sendingRef.current = true;
 
       const userMsg: StudioAiChatMessage = {
         id: `u-${Date.now().toString(36)}`,
         role: 'user',
-        content: text,
+        content: text || '请分析我附带的参考素材，并结合当前画布给出建议或挂载到合适节点。',
         createdAt: Date.now(),
+        ...(outgoingAttachments.length > 0
+          ? { attachments: outgoingAttachments }
+          : {}),
       };
 
       const historyPayload: CanvasAgentHistoryMessage[] = messages
@@ -273,6 +440,15 @@ export function StudioAiPanel({
 
       setMessages((prev) => [...prev, userMsg]);
       setInput('');
+      setAttachments((prev) => {
+        for (const a of prev) {
+          if (a.previewUrl) {
+            URL.revokeObjectURL(a.previewUrl);
+            blobUrlsRef.current.delete(a.previewUrl);
+          }
+        }
+        return [];
+      });
       setStreaming(true);
       setStatusText('正在连接 AI 导演…');
 
@@ -296,6 +472,9 @@ export function StudioAiPanel({
             model: selectedModel || undefined,
             engine,
             creativeMode,
+            ...(outgoingAttachments.length > 0
+              ? { attachments: outgoingAttachments }
+              : {}),
           }),
           signal: controller.signal,
         });
@@ -415,12 +594,14 @@ export function StudioAiPanel({
       }
     },
     [
+      attachments,
       canvasId,
       canvasTitle,
       characters,
       creativeMode,
       engine,
       getCurrentGraph,
+      hasUploading,
       ignoreSelection,
       messages,
       onExecuteActions,
@@ -580,7 +761,7 @@ export function StudioAiPanel({
                 用对话直接驱动整个画布
               </p>
               <p className="mt-1 text-[11px] leading-4 text-slate-600">
-                说一句创意即可实时铺开角色、关键帧、视频、旁白与拼接；也可以直接让我修改任意节点、调整时长、整理连线或触发顺跑（全程 Antigravity CLI 零积分）。
+                说一句创意即可实时铺开角色、关键帧、视频、旁白与拼接；也可以直接粘贴图片或上传参考视频让 AI 分析、拆解或挂载到画布（Codex / Antigravity CLI 零积分）。
               </p>
             </div>
 
@@ -611,8 +792,37 @@ export function StudioAiPanel({
         {messages.map((msg, idx) =>
           msg.role === 'user' ? (
             <div key={msg.id} className="flex justify-end">
-              <div className="max-w-[88%] rounded-2xl rounded-tr-sm bg-indigo-600 px-3 py-2 text-xs leading-5 text-white shadow-xs whitespace-pre-wrap break-words">
-                {msg.content}
+              <div className="max-w-[88%] space-y-1.5 rounded-2xl rounded-tr-sm bg-indigo-600 px-3 py-2 text-xs leading-5 text-white shadow-xs whitespace-pre-wrap break-words">
+                {msg.attachments && msg.attachments.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {msg.attachments.map((att) =>
+                      att.kind === 'image' ? (
+                        <img
+                          key={att.id}
+                          src={att.url}
+                          alt={att.name}
+                          title={att.name}
+                          className="size-16 rounded-lg border border-white/25 object-cover"
+                        />
+                      ) : (
+                        <div
+                          key={att.id}
+                          title={att.name}
+                          className="inline-flex max-w-[180px] items-center gap-1 rounded-md border border-white/25 bg-white/15 px-2 py-1 text-[10px] text-white"
+                        >
+                          <Film className="size-3 shrink-0" aria-hidden="true" />
+                          <span className="truncate">{att.name}</span>
+                          {typeof att.durationSec === 'number' ? (
+                            <span className="shrink-0 opacity-80">
+                              {att.durationSec.toFixed(1)}s
+                            </span>
+                          ) : null}
+                        </div>
+                      )
+                    )}
+                  </div>
+                ) : null}
+                <div>{msg.content}</div>
               </div>
             </div>
           ) : (
@@ -783,12 +993,112 @@ export function StudioAiPanel({
           </div>
         ) : null}
 
-        <div className="relative flex items-end gap-1.5">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*,video/*"
+          multiple
+          className="hidden"
+          onChange={(e) => {
+            const list = Array.from(e.target.files || []);
+            e.target.value = '';
+            if (list.length > 0) void uploadFiles(list);
+          }}
+        />
+
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            if (!isDraggingFiles) setIsDraggingFiles(true);
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setIsDraggingFiles(false);
+            }
+          }}
+          onDrop={(e) => {
+            e.preventDefault();
+            setIsDraggingFiles(false);
+            const dropped = Array.from(e.dataTransfer.files || []);
+            if (dropped.length > 0) void uploadFiles(dropped);
+          }}
+          className={`rounded-xl border bg-white shadow-xs transition ${
+            isDraggingFiles
+              ? 'border-dashed border-indigo-500 bg-indigo-50/40 ring-2 ring-indigo-200'
+              : 'border-slate-200/90 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-100'
+          }`}
+        >
+          {attachments.length > 0 ? (
+            <div className="flex flex-wrap gap-1.5 px-2.5 pt-2.5">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  title={att.name}
+                  className="group relative size-14 shrink-0 overflow-hidden rounded-lg border border-slate-200 bg-slate-100"
+                >
+                  {att.kind === 'image' ? (
+                    <img
+                      src={att.previewUrl || att.url}
+                      alt={att.name}
+                      className="size-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex size-full flex-col items-center justify-center gap-0.5 bg-slate-800 px-1 text-white">
+                      <Film className="size-4 text-indigo-300" aria-hidden="true" />
+                      <span className="truncate text-[9px] text-slate-200">
+                        {typeof att.durationSec === 'number'
+                          ? `${att.durationSec.toFixed(1)}s`
+                          : '视频'}
+                      </span>
+                    </div>
+                  )}
+                  {att.uploading ? (
+                    <div className="absolute inset-0 flex items-center justify-center bg-slate-900/45 text-white">
+                      <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                    </div>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`移除 ${att.name}`}
+                    onClick={() => removeAttachment(att.id)}
+                    className="absolute top-0.5 right-0.5 inline-flex size-4 items-center justify-center rounded-full bg-slate-900/75 text-white opacity-90 transition hover:bg-rose-600"
+                  >
+                    <X className="size-2.5" aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
           <Textarea
             ref={textareaRef}
             aria-label="AI 导演指令输入"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={(e) => {
+              const mediaFiles: File[] = [];
+              const items = Array.from(e.clipboardData?.items || []);
+              for (const item of items) {
+                if (item.kind === 'file' && (item.type.startsWith('image/') || item.type.startsWith('video/'))) {
+                  const f = item.getAsFile();
+                  if (f) mediaFiles.push(f);
+                }
+              }
+              if (mediaFiles.length === 0) {
+                for (const f of Array.from(e.clipboardData?.files || [])) {
+                  if (f.type.startsWith('image/') || f.type.startsWith('video/')) {
+                    mediaFiles.push(f);
+                  }
+                }
+              }
+              if (mediaFiles.length > 0) {
+                const plainText = e.clipboardData?.getData('text/plain');
+                if (!plainText) {
+                  e.preventDefault();
+                }
+                void uploadFiles(mediaFiles);
+              }
+            }}
             onKeyDown={(e) => {
               if (
                 e.key === 'Enter' &&
@@ -800,31 +1110,62 @@ export function StudioAiPanel({
                 void sendMessage(input);
               }
             }}
-            placeholder="告诉我你要怎么创作或修改画布…（Enter 发送，Shift+Enter 换行）"
-            className="studio-scroll min-h-[58px] max-h-[132px] flex-1 resize-none border-slate-300 bg-white pr-2 text-xs leading-5 text-slate-900"
+            placeholder={
+              isDraggingFiles
+                ? '松开即可上传图片或视频…'
+                : '描述你的想法，支持 Cmd+V 粘贴图片或上传图/视频…'
+            }
+            className="studio-scroll min-h-[46px] max-h-[128px] w-full resize-none border-0 bg-transparent px-3 pt-2.5 pb-1 text-xs leading-5 text-slate-900 shadow-none focus-visible:ring-0"
           />
-          {streaming ? (
-            <Button
-              type="button"
-              size="icon"
-              aria-label="停止生成"
-              onClick={() => abortRef.current?.abort()}
-              className="size-9 shrink-0 bg-red-600 text-white hover:bg-red-700"
-            >
-              <Square className="size-3.5 fill-current" aria-hidden="true" />
-            </Button>
-          ) : (
-            <Button
-              type="button"
-              size="icon"
-              aria-label="发送指令"
-              disabled={!input.trim()}
-              onClick={() => void sendMessage(input)}
-              className="size-9 shrink-0 bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-40"
-            >
-              <SendHorizontal className="size-4" aria-hidden="true" />
-            </Button>
-          )}
+
+          <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-1">
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-label="上传图片或视频"
+                title="上传图片或视频（支持多选、拖拽或 Cmd+V 粘贴图片）"
+                disabled={streaming || attachments.length >= 6}
+                onClick={() => fileInputRef.current?.click()}
+                className="inline-flex size-7 items-center justify-center rounded-lg text-slate-500 transition hover:bg-slate-100 hover:text-indigo-600 disabled:opacity-40"
+              >
+                <Paperclip className="size-3.5" aria-hidden="true" />
+              </button>
+              <span className="text-[10px] text-slate-400 select-none">
+                {hasUploading
+                  ? '素材上传中…'
+                  : readyAttachments.length > 0
+                    ? `已附带 ${readyAttachments.length} 个素材`
+                    : '⌘V 贴图 · Enter 发送'}
+              </span>
+            </div>
+
+            {streaming ? (
+              <button
+                type="button"
+                aria-label="停止生成"
+                onClick={() => abortRef.current?.abort()}
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 text-[11px] font-medium text-rose-600 shadow-2xs transition hover:border-rose-500 hover:bg-rose-600 hover:text-white active:scale-95"
+              >
+                <span className="size-1.5 animate-pulse rounded-full bg-current" aria-hidden="true" />
+                <Square className="size-2.5 fill-current" aria-hidden="true" />
+                停止
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="发送指令"
+                disabled={(!input.trim() && readyAttachments.length === 0) || hasUploading}
+                onClick={() => void sendMessage(input)}
+                className={`inline-flex size-7 items-center justify-center rounded-lg transition-all ${
+                  (input.trim() || readyAttachments.length > 0) && !hasUploading
+                    ? 'bg-gradient-to-br from-indigo-600 to-violet-600 text-white shadow-xs hover:brightness-110 active:scale-95'
+                    : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                }`}
+              >
+                <ArrowUp className="size-4 stroke-[2.25]" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </aside>

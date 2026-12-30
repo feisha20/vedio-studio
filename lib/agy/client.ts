@@ -5,6 +5,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 
+import { pruneFinishedMapEntries } from '@/lib/memory-prune';
 import {
   AgyAcpError,
   listAgyAcpModels,
@@ -750,15 +751,7 @@ function toPublicSnapshot(record: AgyAsyncTaskRecord): AgyAsyncTaskSnapshot {
 }
 
 function pruneOldTasks(registry: Map<string, AgyAsyncTaskRecord>) {
-  if (registry.size <= 100) return;
-  const now = Date.now();
-  for (const [id, rec] of registry.entries()) {
-    if (rec.status !== 'running' && rec.finishedAt) {
-      if (now - new Date(rec.finishedAt).getTime() > 30 * 60 * 1000) {
-        registry.delete(id);
-      }
-    }
-  }
+  pruneFinishedMapEntries(registry, { maxFinished: 40, ttlMs: 30 * 60 * 1000 });
 }
 
 export function submitAgyAsyncTask({

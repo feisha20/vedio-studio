@@ -1,8 +1,12 @@
+import { existsSync, readdirSync } from 'node:fs';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
-import { sanitizeOutputFolderName } from '@/lib/storage/local';
+import {
+  LOCAL_OUTPUT_ROOT,
+  sanitizeOutputFolderName,
+} from '@/lib/storage/local';
 import {
   applyCanvasNodePatch,
   createEmptyCanvasGraph,
@@ -237,6 +241,52 @@ export async function touchLocalCanvasDocumentOpenedAt(id: string) {
   });
 }
 
+function hasAnyFileInDir(dir: string, depth = 0): boolean {
+  if (depth > 2 || !existsSync(dir)) return false;
+  try {
+    const entries = readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      if (entry.isFile()) return true;
+      if (entry.isDirectory() && hasAnyFileInDir(path.join(dir, entry.name), depth + 1)) {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
+function maybeRefreshPlaceholderOutputFolder(
+  canvas: CanvasDocumentRecord,
+  nextTitle: string
+) {
+  const cleanTitle = nextTitle.trim();
+  if (!cleanTitle || cleanTitle === '未命名画布' || cleanTitle === '未命名作品') {
+    return;
+  }
+  const currentFolder = (canvas.outputFolder || '').trim();
+  const isPlaceholder =
+    !currentFolder ||
+    currentFolder.startsWith('未命名画布-') ||
+    currentFolder.startsWith('未命名作品-');
+  if (!isPlaceholder) return;
+
+  if (currentFolder) {
+    const encoded = encodeURIComponent(currentFolder);
+    const graphStr = JSON.stringify(canvas.graph || {});
+    if (graphStr.includes(currentFolder) || graphStr.includes(encoded)) {
+      return;
+    }
+    const oldAbsDir = path.join(LOCAL_OUTPUT_ROOT, currentFolder);
+    if (hasAnyFileInDir(oldAbsDir)) {
+      return;
+    }
+  }
+  canvas.outputFolder = sanitizeOutputFolderName(cleanTitle, canvas.id);
+}
+
 export async function renameLocalCanvasDocument(id: string, title: string) {
   return updateDb((db) => {
     const canvas = db.canvases.find((item) => item.id === id) || null;
@@ -245,6 +295,7 @@ export async function renameLocalCanvasDocument(id: string, title: string) {
     }
 
     canvas.title = title.trim();
+    maybeRefreshPlaceholderOutputFolder(canvas, canvas.title);
     canvas.updatedAt = nowIso();
     return canvas;
   });
@@ -267,6 +318,9 @@ export async function updateLocalCanvasDocumentMeta(
 
     if (meta.title !== undefined && meta.title.trim()) {
       canvas.title = meta.title.trim();
+      if (meta.outputFolder === undefined) {
+        maybeRefreshPlaceholderOutputFolder(canvas, canvas.title);
+      }
     }
     if (meta.flowProjectId !== undefined) {
       canvas.flowProjectId = meta.flowProjectId?.trim() || null;

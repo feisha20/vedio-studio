@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
+import { pruneFinishedMapEntries } from '@/lib/memory-prune';
 import {
   cancelCodexAsyncTask,
   pollCodexAsyncTask,
@@ -1711,7 +1712,9 @@ export async function executeLocalCanvasNode({
       statusMessage: '正在执行本地 FFmpeg 剪辑拼接（免 Flow）…',
       error: null,
     };
-    getLocalAssembleRegistry().set(taskId, rec);
+    const asmReg = getLocalAssembleRegistry();
+    pruneFinishedMapEntries(asmReg, { maxFinished: 20, ttlMs: 30 * 60 * 1000 });
+    asmReg.set(taskId, rec);
 
     void (async () => {
       let ttsDir: string | null = null;
@@ -2096,6 +2099,7 @@ export async function executeLocalCanvasNode({
         aspectRatio: videoNode.aspectRatio || '16:9',
         durationSec,
         resolution: videoNode.resolution || null,
+        qualityMode: settings.comfyuiQualityMode,
         promptNodeId: settings.comfyuiPromptNodeId || null,
         imageNodeId: settings.comfyuiImageNodeId || null,
         endImageNodeId: settings.comfyuiEndImageNodeId || null,
@@ -2123,10 +2127,14 @@ export async function executeLocalCanvasNode({
         aiTaskId: `comfyui:${promptId}`,
         responsePayload: {
           comfyuiBaseUrl: baseUrl,
+          comfyuiQualityMode: settings.comfyuiQualityMode,
           workflowKind: preferredKind,
           promptId,
           submittedPrompt,
-          statusMessage: '已提交至 ComfyUI，等待 GPU 渲染…',
+          statusMessage:
+            settings.comfyuiQualityMode === 'high'
+              ? '已提交至 ComfyUI（20步高精），等待 GPU 渲染…'
+              : '已提交至 ComfyUI，等待 GPU 渲染…',
         },
       });
       const nodePatch: CanvasNodePatch = {

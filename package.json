@@ -5,9 +5,10 @@
   "description": "Local-first Google Flow Video Studio built on Open Canvas + gflow CLI & MCP",
   "license": "MIT",
   "scripts": {
-    "dev": "next dev",
+    "dev": "NODE_OPTIONS='--max-old-space-size=1024' next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "NODE_OPTIONS='--max-old-space-size=512' next start",
+    "start:lowmem": "next build && NODE_OPTIONS='--max-old-space-size=512' next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "gflow:serve": "bash scripts/start-gflow-serve.sh",

@@ -25,6 +25,7 @@ export type StorageProviderKind =
 export type GflowTransportMode = 'auto' | 'flow-mcp' | 'mcp' | 'cli';
 export type GflowBrowserVisibility = 'auto' | 'headless' | 'headed';
 export type VideoEngineMode = 'gflow' | 'comfyui';
+export type ComfyuiQualityMode = 'turbo' | 'high';
 
 export interface WorkflowNodeData extends Record<string, unknown> {
   title: string;
@@ -66,6 +67,7 @@ export interface ProviderSettings {
   // Hybrid Video Engine: Google Flow or local/SSH-tunneled ComfyUI (e.g. MiniMax H3)
   videoEngine: VideoEngineMode;
   comfyuiBaseUrl: string;
+  comfyuiQualityMode: ComfyuiQualityMode;
   comfyuiAuthToken: string;
   comfyuiPromptNodeId: string;
   comfyuiImageNodeId: string;

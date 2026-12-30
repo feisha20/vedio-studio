@@ -81,10 +81,24 @@ export function selectNextPipelineDispatch(
 
   const localSlots = Math.max(0, maxLocalConcurrency - localRunningCount);
   if (localSlots > 0) {
-    const localIds = ready
-      .filter((item) => item.executionLane === 'local')
-      .slice(0, localSlots)
-      .map((item) => item.nodeId);
+    let hasRunningCliImage = items.some(
+      (item) =>
+        item.status === 'running' &&
+        item.executionLane === 'local' &&
+        (item.nodeType === 'image' || item.nodeType === 'character')
+    );
+    const localIds: string[] = [];
+    for (const item of ready) {
+      if (item.executionLane !== 'local') continue;
+      if (localIds.length >= localSlots) break;
+      const isHeavyCliImage =
+        item.nodeType === 'image' || item.nodeType === 'character';
+      if (isHeavyCliImage) {
+        if (hasRunningCliImage) continue;
+        hasRunningCliImage = true;
+      }
+      localIds.push(item.nodeId);
+    }
     if (localIds.length > 0) {
       decisions.push({ kind: 'local', nodeIds: localIds });
     }

@@ -52,6 +52,7 @@ export interface InjectComfyWorkflowParams {
   aspectRatio?: string | null;
   durationSec?: number | null;
   resolution?: string | null;
+  qualityMode?: 'turbo' | 'high' | null;
   promptNodeId?: string | null;
   imageNodeId?: string | null;
   endImageNodeId?: string | null;
@@ -188,6 +189,46 @@ export function isMiniMaxH3Workflow(workflow: ComfyApiWorkflow): boolean {
   return false;
 }
 
+function extractComfyAudioDirectives(cleanPrompt: string): {
+  soundCue: string;
+  nonDiegeticMusic: string;
+} {
+  const sentences = cleanPrompt
+    .split(/[。！？\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const musicKeywordRe = /配乐|背景音乐|BGM|bgm|流行歌曲|原声音乐|soundtrack|score|music/i;
+  const negationRe = /不加入|不要|严禁|无|禁止|no\s+|without\s+/i;
+  const soundKeywordRe =
+    /声|音效|拟音|摩擦|环境音|脚步|回声|混响|风声|雨声|呐喊|欢呼|sound|audio|foley|ambience|squeak|bounce|footstep|crowd/i;
+  const stripNoMusicTailRe =
+    /[，,]?\s*(?:不加入|不要|严禁|无|禁止)(?:任何)?(?:配乐|背景音乐|BGM|音乐)/gi;
+
+  const musicClauses: string[] = [];
+  const soundClauses: string[] = [];
+
+  for (const sentence of sentences) {
+    if (musicKeywordRe.test(sentence) && !negationRe.test(sentence)) {
+      musicClauses.push(sentence);
+    }
+    if (soundKeywordRe.test(sentence)) {
+      const cleaned = sentence
+        .replace(stripNoMusicTailRe, '')
+        .replace(/[，,、；;\s]+$/g, '')
+        .trim();
+      if (cleaned) {
+        soundClauses.push(cleaned);
+      }
+    }
+  }
+
+  return {
+    soundCue: soundClauses.join('; '),
+    nonDiegeticMusic: musicClauses.length > 0 ? musicClauses.join('; ') : 'N/A',
+  };
+}
+
 export function prepareComfyVideoPrompt(params: {
   rawPrompt: string;
   nodePrompt?: string | null;
@@ -223,12 +264,20 @@ export function prepareComfyVideoPrompt(params: {
     header = `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n`;
   }
 
+  const { soundCue, nonDiegeticMusic } = extractComfyAudioDirectives(cleanPrompt);
   const hasDialogueTags = /<d>[\s\S]*?<\/d>/i.test(cleanPrompt);
   if (hasDialogueTags) {
-    return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}\noverall_soundscape: Realistic natural environmental ambience matching the visual scene.\nnon_diegetic_music: N/A`;
+    const soundscape = soundCue
+      ? `Natural, full-bodied room acoustics and realistic environmental ambience matching the visual scene: ${soundCue}.`
+      : 'Natural, realistic environmental ambience and room tone matching the visual scene.';
+    return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}\n\noverall_soundscape: ${soundscape}\n\nnon_diegetic_music: ${nonDiegeticMusic}`;
   }
 
-  return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}. Strictly visual scene only; no dialogue, no voiceover, no narration, no speech, and no on-screen text; all characters keep their lips closed.\noverall_soundscape: Realistic quiet natural ambient sound and subtle environmental foley matching the visual scene only; strictly zero human voice, zero speech, and zero narration.\nnon_diegetic_music: N/A`;
+  const soundscape = soundCue
+    ? `Natural, full-bodied room acoustics and crisp action-synchronized foley matching the visual scene: ${soundCue}. Continuous realistic environmental room tone throughout with no dead silence gaps; strictly zero human voice, zero speech, and zero narration.`
+    : 'Natural, realistic environmental ambience and continuous room tone matching the visual scene, with gentle action-synchronized foley; strictly zero human voice, zero speech, and zero narration.';
+
+  return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}. Action-synchronized natural sound only; no dialogue, no voiceover, no narration, no speech, and no on-screen text; all characters keep their lips closed.\n\noverall_soundscape: ${soundscape}\n\nnon_diegetic_music: ${nonDiegeticMusic}`;
 }
 
 export function injectComfyWorkflowInputs(
@@ -432,6 +481,63 @@ export function injectComfyWorkflowInputs(
       for (const durKey of ['seconds', 'duration']) {
         if (typeof inputs[durKey] === 'number') {
           inputs[durKey] = clampedDuration;
+        }
+      }
+    }
+  }
+
+  // 5. High-precision 20-step mode: bypass Turbo LoRA and raise steps to 20
+  if (params.qualityMode === 'high' && isMiniMaxH3Workflow(next)) {
+    const loraIdsToRemove: string[] = [];
+    for (const [id, node] of Object.entries(next)) {
+      const isLoraNode =
+        node.class_type === 'LoraLoaderModelOnly' ||
+        node.class_type === 'LoraLoader';
+      if (!isLoraNode) continue;
+      const loraName = String(node.inputs.lora_name || '');
+      const title = String(node._meta?.title || '');
+      if (!/turbo|lightning|4step|8step/i.test(loraName) && !/turbo/i.test(title)) {
+        continue;
+      }
+
+      const modelLink = node.inputs.model;
+      const clipLink =
+        node.class_type === 'LoraLoader' ? node.inputs.clip : undefined;
+      if (Array.isArray(modelLink)) {
+        for (const [otherId, otherNode] of Object.entries(next)) {
+          if (otherId === id) continue;
+          for (const [inputKey, inputVal] of Object.entries(otherNode.inputs)) {
+            if (!Array.isArray(inputVal) || inputVal.length < 2) continue;
+            if (String(inputVal[0]) === String(id) && Number(inputVal[1]) === 0) {
+              otherNode.inputs[inputKey] = [...modelLink];
+            } else if (
+              Array.isArray(clipLink) &&
+              String(inputVal[0]) === String(id) &&
+              Number(inputVal[1]) === 1
+            ) {
+              otherNode.inputs[inputKey] = [...clipLink];
+            }
+          }
+        }
+        loraIdsToRemove.push(id);
+      } else {
+        node.inputs.strength_model = 0;
+      }
+    }
+    for (const id of loraIdsToRemove) {
+      delete next[id];
+    }
+
+    for (const node of Object.values(next)) {
+      const isSamplerOrScheduler =
+        node.class_type === 'BasicScheduler' ||
+        node.class_type === 'KSampler' ||
+        node.class_type === 'KSamplerAdvanced';
+      if (!isSamplerOrScheduler) continue;
+      if (typeof node.inputs.steps === 'number' && node.inputs.steps < 20) {
+        node.inputs.steps = 20;
+        if (node._meta?.title && /8\s*Steps/i.test(node._meta.title)) {
+          node._meta.title = node._meta.title.replace(/8\s*Steps/i, '20 Steps');
         }
       }
     }

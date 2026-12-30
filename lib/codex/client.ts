@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { pruneFinishedMapEntries } from '@/lib/memory-prune';
 import type {
   CodexAsyncTaskSnapshot,
   CodexExecResult,
@@ -568,7 +569,9 @@ export function submitCodexAsyncTask({
     durationSeconds: null,
     abortController,
   };
-  getTaskRegistry().set(taskId, record);
+  const reg = getTaskRegistry();
+  pruneFinishedMapEntries(reg, { maxFinished: 40, ttlMs: 30 * 60 * 1000 });
+  reg.set(taskId, record);
 
   void runCodexExecSync({
     cliPath,

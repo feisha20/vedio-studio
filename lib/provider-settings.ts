@@ -23,6 +23,7 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 
   videoEngine: 'gflow',
   comfyuiBaseUrl: 'http://127.0.0.1:8188',
+  comfyuiQualityMode: 'turbo',
   comfyuiAuthToken: '',
   comfyuiPromptNodeId: '',
   comfyuiImageNodeId: '',
@@ -75,6 +76,7 @@ const baseSchema = z.object({
 
   videoEngine: z.enum(['gflow', 'comfyui']),
   comfyuiBaseUrl: z.string(),
+  comfyuiQualityMode: z.enum(['turbo', 'high']),
   comfyuiAuthToken: z.string(),
   comfyuiPromptNodeId: z.string(),
   comfyuiImageNodeId: z.string(),
@@ -375,6 +377,7 @@ export function normalizeProviderSettings(
       typeof input.comfyuiBaseUrl === 'string' && input.comfyuiBaseUrl.trim()
         ? input.comfyuiBaseUrl.trim().replace(/\/+$/, '')
         : DEFAULT_PROVIDER_SETTINGS.comfyuiBaseUrl,
+    comfyuiQualityMode: input.comfyuiQualityMode === 'high' ? 'high' : 'turbo',
     comfyuiAuthToken:
       typeof input.comfyuiAuthToken === 'string' ? input.comfyuiAuthToken.trim() : '',
     comfyuiPromptNodeId:

@@ -873,6 +873,39 @@ function ComfyUiVideoSettingsBlock({
         </div>
       ) : null}
 
+      {/* MiniMax H3 Quality / Step Mode */}
+      <div className="space-y-1">
+        <div className="text-[11px] font-medium text-slate-600">
+          MiniMax H3 生成质量（步数与音画精度）
+        </div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => onChange('comfyuiQualityMode', 'turbo')}
+            className={`rounded-md border px-2 py-1.5 text-left transition ${
+              settings.comfyuiQualityMode !== 'high'
+                ? 'border-cyan-500 bg-cyan-50/80 text-cyan-950 shadow-xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div className="text-[11px] font-semibold">8 步极速 (Turbo)</div>
+            <div className="text-[10px] text-slate-500">约 2 分钟/镜头，适合快速试跑</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChange('comfyuiQualityMode', 'high')}
+            className={`rounded-md border px-2 py-1.5 text-left transition ${
+              settings.comfyuiQualityMode === 'high'
+                ? 'border-indigo-500 bg-indigo-50/80 text-indigo-950 shadow-xs'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div className="text-[11px] font-semibold">20 步高精 (原生无 LoRA)</div>
+            <div className="text-[10px] text-slate-500">约 4–5 分钟/镜头，音画更准、减少爆音抢拍</div>
+          </button>
+        </div>
+      </div>
+
       {/* I2V / T2V API Workflow Uploaders */}
       <div className="space-y-1.5">
         {(['i2v', 't2v'] as const).map((kind) => {
