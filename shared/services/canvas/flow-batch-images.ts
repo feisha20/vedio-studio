@@ -207,7 +207,7 @@ export async function startFlowAgentImageBatch({
         refsByKey.set(key, {
           image: resolved,
           name: label,
-          kind: 'object',
+          kind: /道具|物品|物体|object/i.test(label) ? 'object' : 'place',
         });
       }
       const existingName = refsByKey.get(key)!.name;

@@ -116,16 +116,16 @@ test('normalizeProviderSettings defaults and clamps Flow MCP pacing and batch im
   const defaults = normalizeProviderSettings({});
   assert.equal(defaults.flowMcpPauseMinSec, 5);
   assert.equal(defaults.flowMcpPauseMaxSec, 15);
-  assert.equal(defaults.flowMcpBatchImages, true);
+  assert.equal(defaults.flowMcpBatchImages, false);
 
   const clamped = normalizeProviderSettings({
     flowMcpPauseMinSec: 30,
     flowMcpPauseMaxSec: 10,
-    flowMcpBatchImages: false,
+    flowMcpBatchImages: true,
   });
   assert.equal(clamped.flowMcpPauseMinSec, 30);
   assert.equal(clamped.flowMcpPauseMaxSec, 30);
-  assert.equal(clamped.flowMcpBatchImages, false);
+  assert.equal(clamped.flowMcpBatchImages, true);
 
   const bounded = normalizeProviderSettings({
     flowMcpPauseMinSec: -5,

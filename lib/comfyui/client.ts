@@ -304,6 +304,7 @@ export function injectComfyWorkflowInputs(
   }
 
   // 3. First/last frame LoadImage injection
+  let lastFrameInjected = matchedTokens.has('LAST_FRAME');
   if (
     !matchedTokens.has('IMAGE') &&
     !matchedTokens.has('FIRST_FRAME') &&
@@ -334,6 +335,7 @@ export function injectComfyWorkflowInputs(
       }
       if (endId && endId !== firstId && params.lastFrameName && next[endId]) {
         next[endId].inputs.image = params.lastFrameName;
+        lastFrameInjected = true;
       }
     }
 
@@ -341,9 +343,54 @@ export function injectComfyWorkflowInputs(
       explicitEndId &&
       next[explicitEndId] &&
       params.lastFrameName &&
-      !matchedTokens.has('LAST_FRAME')
+      !lastFrameInjected
     ) {
       next[explicitEndId].inputs.image = params.lastFrameName;
+      lastFrameInjected = true;
+    }
+  }
+
+  // 3b. Auto-synthesize FL2V last_frame nodes for MiniMaxH3ImageToVideo workflows
+  if (params.lastFrameName && !lastFrameInjected) {
+    const h3Entry = Object.entries(next).find(
+      ([, node]) =>
+        node.class_type === 'MiniMaxH3ImageToVideo' &&
+        node.inputs &&
+        node.inputs.last_frame === undefined
+    );
+    if (h3Entry) {
+      const [, h3Node] = h3Entry;
+      let loadId = 'vs_last_frame_load';
+      let suffix = 1;
+      while (next[loadId]) {
+        loadId = `vs_last_frame_load_${suffix++}`;
+      }
+      let scaleId = 'vs_last_frame_scale';
+      suffix = 1;
+      while (next[scaleId] || scaleId === loadId) {
+        scaleId = `vs_last_frame_scale_${suffix++}`;
+      }
+
+      next[loadId] = {
+        class_type: 'LoadImage',
+        inputs: {
+          image: params.lastFrameName,
+          upload: 'image',
+        },
+        _meta: { title: 'Auto Last Frame (FL2V)' },
+      };
+      next[scaleId] = {
+        class_type: 'ImageScale',
+        inputs: {
+          image: [loadId, 0],
+          upscale_method: 'lanczos',
+          width: h3Node.inputs.width,
+          height: h3Node.inputs.height,
+          crop: 'center',
+        },
+        _meta: { title: 'Scale Last Frame (FL2V)' },
+      };
+      h3Node.inputs.last_frame = [scaleId, 0];
     }
   }
 

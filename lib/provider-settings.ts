@@ -7,7 +7,7 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   flowMcpUrl: '',
   flowMcpPauseMinSec: 5,
   flowMcpPauseMaxSec: 15,
-  flowMcpBatchImages: true,
+  flowMcpBatchImages: false,
   gflowMcpUrl: 'http://127.0.0.1:8000/mcp',
   gflowDaemonToken: '',
   gflowCliPath: '',

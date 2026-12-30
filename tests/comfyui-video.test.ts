@@ -40,6 +40,7 @@ import {
   DEFAULT_PROVIDER_SETTINGS,
   normalizeProviderSettings,
 } from '../lib/provider-settings';
+import { selectBalancedImageReferences } from '../lib/gflow/flow-mcp-client';
 import { serializeProviderSettingsCookie } from '../lib/provider-settings-cookie';
 import {
   applyCanvasAgentActions,
@@ -813,4 +814,75 @@ test('AI Director defaults add_node and expand_storyboard to ComfyUI MiniMax H3 
   if (parsedExplicitFlow.actions[1]?.type === 'expand_storyboard') {
     assert.equal(parsedExplicitFlow.actions[1].plan.videoModel, 'gflow-omni-1.2-flash');
   }
+});
+
+test('injectComfyWorkflowInputs auto-synthesizes FL2V last_frame nodes for MiniMaxH3ImageToVideo and balances image references', () => {
+  const singleLoadH3 = {
+    '6': {
+      class_type: 'PrimitiveStringMultiline',
+      inputs: { value: '{{PROMPT}}' },
+    },
+    '7': {
+      class_type: 'LoadImage',
+      inputs: { image: '{{FIRST_FRAME}}', upload: 'image' },
+    },
+    '9': {
+      class_type: 'GetImageSize',
+      inputs: { image: ['8', 0] },
+    },
+    '12': {
+      class_type: 'MiniMaxH3ImageToVideo',
+      inputs: {
+        prompt: ['6', 0],
+        width: ['9', 0],
+        height: ['9', 1],
+        first_frame: ['8', 0],
+      },
+    },
+  };
+
+  const i2vOnly = injectComfyWorkflowInputs(singleLoadH3, {
+    prompt: '咖啡厅推进镜头',
+    firstFrameName: 'first.png',
+  });
+  assert.equal(i2vOnly['7'].inputs.image, 'first.png');
+  assert.equal(i2vOnly['12'].inputs.last_frame, undefined);
+  assert.equal(i2vOnly.vs_last_frame_load, undefined);
+
+  const fl2v = injectComfyWorkflowInputs(singleLoadH3, {
+    prompt: '咖啡厅首尾帧过渡',
+    firstFrameName: 'first.png',
+    lastFrameName: 'last.png',
+  });
+  assert.equal(fl2v['7'].inputs.image, 'first.png');
+  assert.equal(fl2v.vs_last_frame_load?.class_type, 'LoadImage');
+  assert.equal(fl2v.vs_last_frame_load?.inputs.image, 'last.png');
+  assert.equal(fl2v.vs_last_frame_scale?.class_type, 'ImageScale');
+  assert.deepEqual(fl2v.vs_last_frame_scale?.inputs.image, ['vs_last_frame_load', 0]);
+  assert.deepEqual(fl2v.vs_last_frame_scale?.inputs.width, ['9', 0]);
+  assert.deepEqual(fl2v.vs_last_frame_scale?.inputs.height, ['9', 1]);
+  assert.equal(fl2v.vs_last_frame_scale?.inputs.upscale_method, 'lanczos');
+  assert.equal(fl2v.vs_last_frame_scale?.inputs.crop, 'center');
+  assert.deepEqual(fl2v['12'].inputs.last_frame, ['vs_last_frame_scale', 0]);
+
+  // Original workflow must not be mutated
+  assert.equal('last_frame' in singleLoadH3['12'].inputs, false);
+
+  // Balanced reference selection guarantees slot 1 for scene anchor + up to 2 characters
+  assert.deepEqual(
+    selectBalancedImageReferences(
+      ['/anchor/scene1.png', '/anchor/scene2.png'],
+      ['@林晚', '@小明', '@路人'],
+      3
+    ),
+    ['/anchor/scene1.png', '@林晚', '@小明']
+  );
+  assert.deepEqual(
+    selectBalancedImageReferences(
+      ['/anchor/scene1.png', '/anchor/scene2.png'],
+      ['@林晚'],
+      3
+    ),
+    ['/anchor/scene1.png', '@林晚', '/anchor/scene2.png']
+  );
 });

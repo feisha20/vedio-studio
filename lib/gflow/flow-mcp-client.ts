@@ -206,6 +206,38 @@ export function stripCharacterBackdropClause(prompt: string): string {
   return cleaned || trimmed;
 }
 
+export function selectBalancedImageReferences(
+  refPaths: string[],
+  characterAssetRefs: string[],
+  maxRefs = 3
+): string[] {
+  const uniquePaths = Array.from(
+    new Set(refPaths.map((r) => r.trim()).filter(Boolean))
+  );
+  const uniqueChars = Array.from(
+    new Set(characterAssetRefs.map((r) => r.trim()).filter(Boolean))
+  );
+  const selected: string[] = [];
+  const push = (item: string) => {
+    if (item && !selected.includes(item) && selected.length < maxRefs) {
+      selected.push(item);
+    }
+  };
+  if (uniquePaths.length > 0) {
+    push(uniquePaths[0]);
+  }
+  for (const ch of uniqueChars.slice(0, 2)) {
+    push(ch);
+  }
+  for (const img of uniquePaths.slice(1)) {
+    push(img);
+  }
+  for (const ch of uniqueChars.slice(2)) {
+    push(ch);
+  }
+  return selected;
+}
+
 export function buildFlowMcpGenerateScene(
   payload:
     | { kind: 'image'; req: GflowImageRequest }
@@ -220,23 +252,25 @@ export function buildFlowMcpGenerateScene(
     const req = payload.req;
     const aspect = VALID_IMAGE_ASPECTS.has(req.aspect) ? req.aspect : '16:9';
     const modelLabel = mapGflowImageModelToFlowMcp(req.model);
-    const refs: string[] = [];
-    for (const r of staged.refPaths || []) {
-      if (r && !refs.includes(r)) refs.push(r);
-    }
+    const charAssetRefs: string[] = [];
     for (const name of req.referenceEntityNames || []) {
       const cleaned = name.trim().replace(/^@+/, '').trim();
       if (!cleaned) continue;
       const assetRef = normalizeAssetRefName(cleaned);
-      if (!refs.includes(assetRef)) refs.push(assetRef);
+      if (!charAssetRefs.includes(assetRef)) charAssetRefs.push(assetRef);
     }
+    const refs = selectBalancedImageReferences(
+      staged.refPaths || [],
+      charAssetRefs,
+      3
+    );
     return {
       type: 'image',
       prompt: sanitizeFlowMcpPrompt(req.prompt),
       ...(modelLabel ? { model: modelLabel } : {}),
       aspect_ratio: aspect,
       download_quality: req.resolution === '2k' ? 'upscaled' : 'original',
-      ...(refs.length > 0 ? { reference_images: refs.slice(0, 3) } : {}),
+      ...(refs.length > 0 ? { reference_images: refs } : {}),
     };
   }
 

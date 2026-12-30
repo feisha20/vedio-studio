@@ -318,7 +318,7 @@ function GflowSettingsFields({
                 onChange={(e) => onChange('flowMcpBatchImages', e.target.checked)}
                 className="size-3.5 rounded border-slate-300 accent-indigo-600"
               />
-              <span>顺跑关键帧合并批量出图（Flow Agent 模式，提速 3–5×）</span>
+              <span>顺跑关键帧合并批量出图（Flow Agent 模式；默认关闭走单张直出，场景一致性更稳）</span>
             </label>
 
             <p className="text-[10px] leading-4 text-indigo-900/80 sm:col-span-2">

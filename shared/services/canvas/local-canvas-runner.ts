@@ -1,8 +1,57 @@
 import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+export function appendSceneContinuityDirectiveIfNeeded(
+  prompt: string,
+  hasSceneRefImage: boolean
+): string {
+  const trimmed = prompt.trim();
+  if (!hasSceneRefImage || !trimmed) return trimmed;
+  if (/三视图|turnaround|character\s+sheet/i.test(trimmed)) return trimmed;
+  if (/参考场景|空间布局|保持.*一致/i.test(trimmed)) return trimmed;
+  const base = trimmed.replace(/[。；;，,]+$/, '');
+  return `${base}；保持与参考场景图完全相同的空间布局、装修陈设、固定道具、光影色调与人物服装，仅按当前镜头描述调整机位、景别与人物动作姿态`;
+}
+
+async function extractLastStableFrameFromVideo(
+  videoAbsPath: string
+): Promise<string> {
+  const tmpPng = path.join(
+    os.tmpdir(),
+    `vs-lastframe-${randomUUID().slice(0, 8)}.png`
+  );
+  const offsets = ['-0.12', '-0.04'];
+  let lastErr: unknown = null;
+  for (const offset of offsets) {
+    try {
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-sseof',
+        offset,
+        '-i',
+        videoAbsPath,
+        '-frames:v',
+        '1',
+        '-q:v',
+        '2',
+        tmpPng,
+      ]);
+      return tmpPng;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  await unlink(tmpPng).catch(() => {});
+  throw new Error(
+    `提取上游视频尾帧失败：${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+  );
+}
 
 import {
   cancelAgyAsyncTask,
@@ -278,7 +327,10 @@ function buildGflowJobPayload({
     return {
       kind: 'image',
       req: {
-        prompt: descriptor.prompt,
+        prompt: appendSceneContinuityDirectiveIfNeeded(
+          descriptor.prompt,
+          refImgs.length > 0
+        ),
         model: descriptor.model as GflowImageModel,
         aspect: nodeData.aspectRatio || '16:9',
         resolution,
@@ -1315,17 +1367,22 @@ export async function executeLocalCanvasNode({
       throw new Error(msg);
     }
 
+    let extractedLastFramePath: string | null = null;
     try {
-      const hasFirstFrame = mediaDescriptor.inputs.imageInputs.length > 0;
-      const preferredKind = hasFirstFrame ? 'i2v' : 't2v';
+      const videoNode = nodeData as CanvasVideoNodeData;
+      const hasUpstreamImages = mediaDescriptor.inputs.imageInputs.length > 0;
+      const hasUpstreamVideos = mediaDescriptor.inputs.videoInputs.length > 0;
+      const shouldChainFromVideo = !hasUpstreamImages && hasUpstreamVideos;
+      const useI2vWorkflow = hasUpstreamImages || shouldChainFromVideo;
+      const preferredKind = useI2vWorkflow ? 'i2v' : 't2v';
       const workflow = await readComfyWorkflow(preferredKind);
       if (!workflow) {
         const hasOther = Boolean(
-          await readComfyWorkflow(hasFirstFrame ? 't2v' : 'i2v')
+          await readComfyWorkflow(useI2vWorkflow ? 't2v' : 'i2v')
         );
         const msg = hasOther
-          ? hasFirstFrame
-            ? '当前节点连接了首帧图，但尚未上传 ComfyUI 图生视频（I2V）API 工作流 JSON。请在「设置 → 视频生成引擎 → ComfyUI」上传 I2V 工作流。'
+          ? useI2vWorkflow
+            ? '当前节点连接了首帧图或上游视频，但尚未上传 ComfyUI 图生视频（I2V）API 工作流 JSON。请在「设置 → 视频生成引擎 → ComfyUI」上传 I2V 工作流。'
             : '当前节点未连接首帧图，且尚未上传 ComfyUI 文生视频（T2V）API 工作流 JSON。请在设置中上传 T2V 工作流，或先连接上游关键帧图片节点。'
           : '尚未上传 ComfyUI API 工作流 JSON，请先打开「设置 → 视频生成引擎 → ComfyUI」上传从 ComfyUI 导出的 API 格式工作流。';
         throw new Error(msg);
@@ -1333,7 +1390,7 @@ export async function executeLocalCanvasNode({
 
       let firstFrameName: string | null = null;
       let lastFrameName: string | null = null;
-      if (hasFirstFrame) {
+      if (hasUpstreamImages) {
         const firstRef = resolveUpstreamInputRef(
           mediaDescriptor.inputs.imageInputs[0]
         );
@@ -1344,7 +1401,10 @@ export async function executeLocalCanvasNode({
             firstRef
           );
         }
-        if (mediaDescriptor.inputs.imageInputs.length >= 2) {
+        if (
+          mediaDescriptor.inputs.imageInputs.length >= 2 &&
+          videoNode.referenceMode !== 'first_frame'
+        ) {
           const lastRef = resolveUpstreamInputRef(
             mediaDescriptor.inputs.imageInputs[1]
           );
@@ -1356,9 +1416,23 @@ export async function executeLocalCanvasNode({
             );
           }
         }
+      } else if (shouldChainFromVideo) {
+        const prevVideo =
+          mediaDescriptor.inputs.videoInputs[
+            mediaDescriptor.inputs.videoInputs.length - 1
+          ];
+        const prevVideoRef = resolveUpstreamInputRef(prevVideo);
+        if (prevVideoRef && path.isAbsolute(prevVideoRef)) {
+          extractedLastFramePath =
+            await extractLastStableFrameFromVideo(prevVideoRef);
+          firstFrameName = await uploadImageToComfy(
+            baseUrl,
+            settings.comfyuiAuthToken,
+            extractedLastFramePath
+          );
+        }
       }
 
-      const videoNode = nodeData as CanvasVideoNodeData;
       const parsedDur = Number(videoNode.duration);
       const durationSec =
         Number.isFinite(parsedDur) && parsedDur > 0 ? parsedDur : null;
@@ -1446,6 +1520,10 @@ export async function executeLocalCanvasNode({
         patch: { nodeId, status: 'error', errorMessage: msg, lastRunId: run.id },
       });
       throw err;
+    } finally {
+      if (extractedLastFramePath) {
+        await unlink(extractedLastFramePath).catch(() => {});
+      }
     }
   }
 

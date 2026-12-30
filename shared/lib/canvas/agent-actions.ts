@@ -337,6 +337,7 @@ export function buildCanvasAgentPrompt({
   "plan": {
     "title": "短片中文标题",
     "visualStyle": "统一视觉风格",
+    "sceneBible": "锁死主场景空间布局、门窗方位、家具材质颜色、固定道具、光影方向与摄影质感的中文场景圣经",
     "logline": "一句话梗概",
     "voiceoverText": "生动中文旁白（按总时长约 3.5-4 字/秒）",
     "aspectRatio": "16:9",
@@ -355,6 +356,8 @@ export function buildCanvasAgentPrompt({
         "camera": "运镜说明",
         "durationSec": 6,
         "characters": ["角色名"],
+        "sceneId": "cafe-window",
+        "transitionToNext": "bridge",
         "imagePrompt": "画面中不要出现任何文字：简体中文关键帧提示词，含统一画风、景别光影与 @角色名",
         "videoPrompt": "画面中不要出现任何文字：简体中文首帧图生视频运镜动作提示词"
       }
@@ -394,6 +397,7 @@ export function buildCanvasAgentPrompt({
 - 若展开的分镜包含旁白（includeVoiceover: true），每个镜头的 videoPrompt 末尾必须加上「仅保留轻柔自然环境拟音，严禁人物开口说话、严禁旁白与背景音乐」，避免视频自带人声/配乐与旁白冲突。
 - Google Flow 内容安全合规：涉及儿童/学生/亲子搞笑冲突时，严禁出现“暴怒咆哮、贴脸怒吼、揪衣领、推搡拉扯、挥拖鞋/武器追打、摔砸物品”等易触发 minor in an unsafe context 的高冲突描写，改用零肢体接触的夸张漫画喜剧动作（如扶额长叹、头顶冒搞笑白烟、手举试卷发抖、瞪眼石化、叉腰摊手、孩子眨眼发呆或偷笑）。
 - 单镜首帧连贯动作：每个 videoPrompt 仅描述当前首帧所在单一场景的 4–8 秒连贯运镜与动作，禁止在单镜头内写多场景硬切（如“迅速切至室外再秒切回室内”）。
+- 场景定调与镜头衔接：expand_storyboard 必须填写 sceneBible 锁死主场景空间布局、固定道具与光影；每个 shot 填写 sceneId（同场景共用同一标识）和 transitionToNext（"bridge" 表示同场景平滑首尾帧过渡到下一镜，"cut" 表示反打/景别硬切或末镜）。
 - 视频清晰度支持 360p（试跑省分，1分/秒）、720p（标准，3分/秒）、1080p（720p生成+免费超分）；图片支持 1K / 2K。若源导演节点已有 directorSpec，请尊重其画幅与清晰度。
 - 若用户只是询问建议、讨论想法而不要求修改画布，返回 "actions": []。
 - 绝对不要编造不存在的节点 ID。

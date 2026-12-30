@@ -35,6 +35,8 @@ export interface StoryboardShotSpec {
   camera: string;
   durationSec: number;
   characters: string[];
+  sceneId?: string;
+  transitionToNext?: 'bridge' | 'cut';
   imagePrompt: string;
   videoPrompt: string;
 }
@@ -42,6 +44,7 @@ export interface StoryboardShotSpec {
 export interface StoryboardPlan {
   title: string;
   visualStyle: string;
+  sceneBible?: string;
   logline: string;
   voiceoverText: string;
   aspectRatio: '16:9' | '9:16';
@@ -119,11 +122,15 @@ export function buildStoryboardSystemPrompt({
 8. voiceoverText 为生动自然、适合中文口播解说的旁白全文，长度约 ${Math.max(40, targetVoChars - 20)}–${targetVoChars + 20} 字，与 ${shotCount} 个镜头节奏呼应。
 9. Google Flow 内容安全合规：涉及儿童/学生/亲子搞笑冲突时，严禁出现“暴怒咆哮、贴脸怒吼、揪衣领、推搡拉扯、挥拖鞋/武器追打、摔砸物品”等易触发 minor in an unsafe context 的高冲突描写，改用零肢体接触的夸张漫画喜剧动作（如扶额长叹、头顶冒搞笑白烟、手举试卷发抖、瞪眼石化、叉腰摊手、孩子眨眼发呆或偷笑）。
 10. 单镜首帧连贯动作：每个 videoPrompt 仅描述当前首帧所在单一场景的 4–8 秒连贯运镜与动作，禁止在单镜头内写多场景硬切（如“迅速切至室外再秒切回室内”）。
+11. 场景定调与镜头衔接（成熟连贯工作流）：
+    - 在顶层输出 sceneBible（一段简体中文场景圣经），锁死主场景的空间布局、门窗方位、家具材质颜色、固定道具、时段光影方向、色调与摄影质感；所有同一场景的镜头必须严格复述/遵循这些固定陈设，不要随意增删道具或更换家具。
+    - 为每个镜头标注 sceneId（同一物理空间使用完全相同的标识，如 "cafe-window"；换场时改用新标识）与 transitionToNext（"bridge" 表示同场景内平滑运镜/首尾帧过渡到下一镜，"cut" 表示反打/景别硬切/转场或最后一镜）。
 
 JSON 结构严格如下：
 {
   "title": "短片标题（简短有力，中文）",
   "visualStyle": "统一的视觉画风与光影规范（简体中文一句话）",
+  "sceneBible": "锁死主场景空间布局、固定陈设道具、光影方向、色调与摄影质感的简体中文场景圣经",
   "logline": "一句话故事梗概（中文，不超过60字）",
   "voiceoverText": "完整中文旁白配音稿",
   "characters": [
@@ -142,6 +149,8 @@ JSON 结构严格如下：
       "camera": "景别与运镜（如：中景缓慢推近）",
       "durationSec": 8,
       "characters": ["角色名"],
+      "sceneId": "cafe-window",
+      "transitionToNext": "bridge",
       "imagePrompt": "画面中不要出现任何文字：简体中文关键帧画面描写，含统一画风、景别构图、光影与 @角色名",
       "videoPrompt": "画面中不要出现任何文字：简体中文首帧图生视频运镜与角色动作描写"
     }
@@ -279,6 +288,16 @@ export function parseStoryboardPlanJson(
       );
       if (!imagePrompt) return null;
 
+      const rawSceneId =
+        typeof rec.sceneId === 'string' ? rec.sceneId.trim() : '';
+      const rawTransition = String(rec.transitionToNext || '').trim().toLowerCase();
+      const transitionToNext: 'bridge' | 'cut' | undefined =
+        rawTransition === 'bridge'
+          ? 'bridge'
+          : rawTransition === 'cut'
+            ? 'cut'
+            : undefined;
+
       return {
         index: idx + 1,
         title: String(rec.title || `镜头 ${idx + 1}`).trim(),
@@ -286,6 +305,8 @@ export function parseStoryboardPlanJson(
         camera: String(rec.camera || '').trim(),
         durationSec,
         characters: shotChars,
+        ...(rawSceneId ? { sceneId: rawSceneId } : {}),
+        ...(transitionToNext ? { transitionToNext } : {}),
         imagePrompt,
         videoPrompt,
       };
@@ -304,10 +325,13 @@ export function parseStoryboardPlanJson(
     rawVidRes === '360p' || rawVidRes === '720p' || rawVidRes === '1080p'
       ? rawVidRes
       : undefined;
+  const sceneBible =
+    typeof obj.sceneBible === 'string' ? obj.sceneBible.trim() : '';
 
   return {
     title: String(obj.title || 'AI 生成短片').trim(),
     visualStyle: String(obj.visualStyle || '').trim(),
+    ...(sceneBible ? { sceneBible } : {}),
     logline: String(obj.logline || '').trim(),
     voiceoverText: String(obj.voiceoverText || '').trim(),
     aspectRatio: defaults.aspectRatio === '9:16' ? '9:16' : '16:9',
@@ -394,6 +418,7 @@ export function buildStoryboardCanvasSubgraph(
     const briefText = [
       `片名：《${plan.title}》（约 ${totalDurationSec} 秒）`,
       plan.visualStyle ? `视觉风格：${plan.visualStyle}` : '',
+      plan.sceneBible ? `场景定调（Scene Bible）：${plan.sceneBible}` : '',
       plan.logline ? `剧情梗概：${plan.logline}` : '',
     ]
       .filter(Boolean)
@@ -524,13 +549,34 @@ export function buildStoryboardCanvasSubgraph(
   const vidX = anchorX + (colCursor + 1) * COL_GAP;
   const finalX = anchorX + (colCursor + 2) * COL_GAP;
 
+  const imgIds = plan.shots.map((shot) => `${prefix}-img-${shot.index}`);
+  const sceneAnchorImgBySceneId = new Map<string, string>();
+  const resolveSceneKey = (shot: StoryboardShotSpec | undefined) => {
+    if (!shot) return '';
+    return shot.sceneId?.trim() || (plan.sceneBible ? 'scene-1' : '');
+  };
+  let hasBridgedShots = false;
+
   const videoIds: string[] = [];
   plan.shots.forEach((shot, idx) => {
     const rowY = anchorY + idx * ROW_GAP;
-    const imgId = `${prefix}-img-${shot.index}`;
+    const imgId = imgIds[idx];
     const vidId = `${prefix}-vid-${shot.index}`;
     const imgDefaults = createDefaultCanvasNodeData('image', 'zh');
     const vidDefaults = createDefaultCanvasNodeData('video', 'zh');
+
+    const sceneKey = resolveSceneKey(shot);
+    const nextShot = plan.shots[idx + 1];
+    const nextSceneKey = resolveSceneKey(nextShot);
+    const shouldBridge = Boolean(
+      shot.transitionToNext === 'bridge' &&
+        nextShot &&
+        sceneKey &&
+        nextSceneKey === sceneKey
+    );
+    if (shouldBridge) {
+      hasBridgedShots = true;
+    }
 
     nodes.push({
       id: imgId,
@@ -565,9 +611,15 @@ export function buildStoryboardCanvasSubgraph(
       data: {
         ...vidDefaults,
         title: shotVideoTitle,
-        ...(isComfyVideo ? { subtitle: 'ComfyUI · MiniMax H3 · 首帧图生视频' } : {}),
+        ...(isComfyVideo
+          ? {
+              subtitle: shouldBridge
+                ? 'ComfyUI · MiniMax H3 · 首尾帧过渡'
+                : 'ComfyUI · MiniMax H3 · 首帧图生视频',
+            }
+          : {}),
         model: plan.videoModel,
-        referenceMode: 'first_frame',
+        referenceMode: shouldBridge ? 'first_last_frames' : 'first_frame',
         aspectRatio: normVidSettings.aspectRatio,
         resolution: normVidSettings.resolution,
         duration: String(shot.durationSec),
@@ -577,6 +629,16 @@ export function buildStoryboardCanvasSubgraph(
           : shot.videoPrompt,
       } as CanvasNodeData,
     });
+
+    // Connect master Star Scene Anchor edge FIRST so slot 1 is always the scene reference
+    if (sceneKey) {
+      const anchorImgId = sceneAnchorImgBySceneId.get(sceneKey);
+      if (anchorImgId) {
+        pushEdge(anchorImgId, imgId);
+      } else {
+        sceneAnchorImgBySceneId.set(sceneKey, imgId);
+      }
+    }
 
     // Connect referenced characters into keyframe image node
     const connectedChars = new Set<string>();
@@ -594,7 +656,11 @@ export function buildStoryboardCanvasSubgraph(
       }
     }
 
+    // Connect first frame FIRST, and next shot keyframe SECOND when FL2V bridging
     pushEdge(imgId, vidId);
+    if (shouldBridge && imgIds[idx + 1]) {
+      pushEdge(imgIds[idx + 1], vidId);
+    }
     videoIds.push(vidId);
   });
 
@@ -635,6 +701,7 @@ export function buildStoryboardCanvasSubgraph(
       maxCredits: 0,
       assembleOptions: {
         ...DEFAULT_CANVAS_ASSEMBLE_OPTIONS,
+        transitionDuration: hasBridgedShots ? 0.25 : 0.35,
         mixPreset: hasVoiceover ? 'vo_mute_clips' : 'dialogue_original',
         clipVolume: hasVoiceover ? 0 : 1,
       },

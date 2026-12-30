@@ -232,3 +232,92 @@ test('silent-foley guard, directorSpec inheritance, and assemble mixPreset defau
   assert.equal(normalizeCanvasAssembleOptions({ clipVolume: 0.2 }).mixPreset, 'vo_light_ambience');
   assert.equal(normalizeCanvasAssembleOptions({ clipVolume: 1 }).mixPreset, 'dialogue_original');
 });
+
+test('storyboard wires sceneBible, star scene anchors per sceneId, FL2V bridge pairs, and tight transitionDuration', () => {
+  const plan = parseStoryboardPlanJson(
+    JSON.stringify({
+      title: '窗边拿铁连贯版',
+      visualStyle: '35mm 温暖电影写实',
+      sceneBible: '左侧深胡桃木格栅落地窗，午后斜射暖金阳光，焦糖色皮质单人扶手椅，白色陶瓷拉花拿铁杯',
+      voiceoverText: '午后阳光落在窗边。',
+      characters: [
+        { name: '林晚', facePrompt: '年轻女生，纯白背景定妆照' },
+      ],
+      shots: [
+        {
+          index: 1,
+          title: '窗边全景',
+          sceneId: 'cafe-window',
+          transitionToNext: 'bridge',
+          durationSec: 6,
+          characters: ['林晚'],
+          imagePrompt: '画面一 @林晚',
+          videoPrompt: '运镜一',
+        },
+        {
+          index: 2,
+          title: '轻端咖啡',
+          sceneId: 'cafe-window',
+          transitionToNext: 'cut',
+          durationSec: 6,
+          characters: ['林晚'],
+          imagePrompt: '画面二 @林晚',
+          videoPrompt: '运镜二',
+        },
+        {
+          index: 3,
+          title: '街角离开',
+          sceneId: 'street',
+          transitionToNext: 'cut',
+          durationSec: 6,
+          characters: ['林晚'],
+          imagePrompt: '画面三 @林晚',
+          videoPrompt: '运镜三',
+        },
+      ],
+    }),
+    {
+      aspectRatio: '16:9',
+      videoModel: 'comfyui-video',
+      voice: 'zh-CN-XiaoxiaoNeural',
+    }
+  );
+
+  assert.match(plan.sceneBible || '', /胡桃木格栅/);
+  assert.equal(plan.shots[0].sceneId, 'cafe-window');
+  assert.equal(plan.shots[0].transitionToNext, 'bridge');
+  assert.equal(plan.shots[1].transitionToNext, 'cut');
+
+  const sub = buildStoryboardCanvasSubgraph(plan, { idPrefix: 'cont' });
+
+  const brief = sub.nodes.find((n) => n.id === 'cont-brief');
+  assert.match(String(brief?.data?.noteHtml || ''), /场景定调（Scene Bible）/);
+  assert.match(String(brief?.data?.noteHtml || ''), /胡桃木格栅/);
+
+  // img-1 has only character; img-2 has [img-1 (star anchor), char-1]; img-3 (different sceneId) has only char-1
+  const img1Sources = sub.edges.filter((e) => e.target === 'cont-img-1').map((e) => e.source);
+  const img2Sources = sub.edges.filter((e) => e.target === 'cont-img-2').map((e) => e.source);
+  const img3Sources = sub.edges.filter((e) => e.target === 'cont-img-3').map((e) => e.source);
+  assert.deepEqual(img1Sources, ['cont-char-1']);
+  assert.deepEqual(img2Sources, ['cont-img-1', 'cont-char-1']);
+  assert.deepEqual(img3Sources, ['cont-char-1']);
+
+  // vid-1 bridges img-1 -> img-2 (FL2V ordered); vid-2 and vid-3 are single first_frame
+  const vid1 = sub.nodes.find((n) => n.id === 'cont-vid-1');
+  const vid2 = sub.nodes.find((n) => n.id === 'cont-vid-2');
+  assert.equal(vid1?.data?.referenceMode, 'first_last_frames');
+  assert.equal(vid2?.data?.referenceMode, 'first_frame');
+  assert.deepEqual(
+    sub.edges.filter((e) => e.target === 'cont-vid-1').map((e) => e.source),
+    ['cont-img-1', 'cont-img-2']
+  );
+  assert.deepEqual(
+    sub.edges.filter((e) => e.target === 'cont-vid-2').map((e) => e.source),
+    ['cont-img-2']
+  );
+
+  // Final assemble tightens transitionDuration to 0.25 when bridged shots exist
+  const fin = sub.nodes.find((n) => n.id === 'cont-vid-final');
+  const asm = normalizeCanvasAssembleOptions(fin?.data?.assembleOptions);
+  assert.equal(asm.transitionDuration, 0.25);
+});
