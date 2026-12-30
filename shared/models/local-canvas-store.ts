@@ -2,6 +2,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
+import { sanitizeOutputFolderName } from '@/lib/storage/local';
 import {
   applyCanvasNodePatch,
   createEmptyCanvasGraph,
@@ -55,23 +56,31 @@ function createCanvasDocument({
   graph = createEmptyCanvasGraph(),
   flowProjectId = null,
   flowProjectTitle = null,
+  outputFolder = null,
 }: {
   title?: string;
   graph?: SerializedCanvasGraph;
   flowProjectId?: string | null;
   flowProjectTitle?: string | null;
+  outputFolder?: string | null;
 } = {}): CanvasDocumentRecord {
   const now = nowIso();
+  const id = randomUUID();
   const normalizedGraph = normalizeCanvasGraph(graph);
+  const resolvedFolder =
+    outputFolder && outputFolder.trim()
+      ? outputFolder.trim()
+      : sanitizeOutputFolderName(title, id);
 
   return {
-    id: randomUUID(),
+    id,
     title,
     status: 'active',
     revision: 1,
     preview: summarizeCanvasGraph(normalizedGraph),
     flowProjectId: flowProjectId || null,
     flowProjectTitle: flowProjectTitle || null,
+    outputFolder: resolvedFolder,
     lastOpenedAt: now,
     createdAt: now,
     updatedAt: now,
@@ -104,6 +113,11 @@ function normalizeDb(
             canvas.flowProjectTitle.trim()
               ? canvas.flowProjectTitle.trim()
               : null,
+          outputFolder:
+            typeof canvas.outputFolder === 'string' &&
+            canvas.outputFolder.trim()
+              ? canvas.outputFolder.trim()
+              : sanitizeOutputFolderName(canvas.title || '未命名画布', canvas.id),
           graph,
           preview: summarizeCanvasGraph(graph),
         };
@@ -190,6 +204,7 @@ export async function createLocalCanvasDocument(
     graph?: SerializedCanvasGraph;
     flowProjectId?: string | null;
     flowProjectTitle?: string | null;
+    outputFolder?: string | null;
   }
 ) {
   return updateDb((db) => {
@@ -198,6 +213,7 @@ export async function createLocalCanvasDocument(
       graph: options?.graph,
       flowProjectId: options?.flowProjectId,
       flowProjectTitle: options?.flowProjectTitle,
+      outputFolder: options?.outputFolder,
     });
     db.canvases.unshift(canvas);
     return canvas;
@@ -240,6 +256,7 @@ export async function updateLocalCanvasDocumentMeta(
     title?: string;
     flowProjectId?: string | null;
     flowProjectTitle?: string | null;
+    outputFolder?: string | null;
   }
 ) {
   return updateDb((db) => {
@@ -256,6 +273,9 @@ export async function updateLocalCanvasDocumentMeta(
     }
     if (meta.flowProjectTitle !== undefined) {
       canvas.flowProjectTitle = meta.flowProjectTitle?.trim() || null;
+    }
+    if (meta.outputFolder !== undefined && meta.outputFolder?.trim()) {
+      canvas.outputFolder = meta.outputFolder.trim();
     }
     canvas.updatedAt = nowIso();
     return canvas;

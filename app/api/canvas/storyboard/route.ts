@@ -3,6 +3,7 @@ import {
   resolveAgyCliPath,
   runAgyPrintSync,
 } from '@/lib/agy/client';
+import { resolveCodexCliPath, runCodexExecSync } from '@/lib/codex/client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import {
   buildStoryboardSystemPrompt,
@@ -32,7 +33,15 @@ export async function POST(request: Request) {
     }
 
     const settings = await readProviderSettingsFromCookie();
-    if (!resolveAgyCliPath(settings.agyCliPath)) {
+    const useCodex =
+      settings.aiTextProvider === 'codex' ||
+      (settings.runtimeMode === 'local-cli' &&
+        settings.localCliProvider === 'codex' &&
+        settings.aiTextProvider === 'auto');
+    if (useCodex && !resolveCodexCliPath(settings.codexCliPath)) {
+      return respErr('未检测到本机 Codex CLI，请先执行 codex login。');
+    }
+    if (!useCodex && !resolveAgyCliPath(settings.agyCliPath)) {
       return respErr(
         '未检测到本机 Antigravity CLI（agy），请先安装并执行 agy login。'
       );
@@ -44,8 +53,17 @@ export async function POST(request: Request) {
       : 5;
     const aspectRatio: '16:9' | '9:16' =
       body.aspectRatio === '9:16' ? '9:16' : '16:9';
+    const isLocalCli = settings.runtimeMode === 'local-cli';
     const defaultVideoModel =
-      settings.videoEngine === 'comfyui' ? 'comfyui-video' : 'gflow-omni-1.2-flash';
+      isLocalCli || settings.videoEngine === 'comfyui'
+        ? 'comfyui-video'
+        : 'gflow-omni-1.2-flash';
+    const defaultImageModel = isLocalCli
+      ? settings.localImageProvider === 'agy'
+        ? 'agy-image'
+        : 'codex-image'
+      : undefined;
+    const defaultAudioModel = isLocalCli ? 'local-edge-tts' : undefined;
     const videoModel = String(body.videoModel || defaultVideoModel).trim();
     const voice = String(body.voice || 'zh-CN-YunjianNeural').trim();
     const existingCharacters = Array.isArray(body.existingCharacters)
@@ -55,10 +73,12 @@ export async function POST(request: Request) {
         )
       : [];
 
-    const model = normalizeAgyModelForExecution(
-      String(body.model || ''),
-      settings.agyDefaultModel
-    );
+    const model = useCodex
+      ? String(body.model || settings.codexDefaultModel || 'gpt-6.2-sol').trim()
+      : normalizeAgyModelForExecution(
+          String(body.model || ''),
+          settings.agyDefaultModel
+        );
 
     const prompt = buildStoryboardSystemPrompt({
       idea,
@@ -68,15 +88,24 @@ export async function POST(request: Request) {
       existingCharacters,
     });
 
-    const result = await runAgyPrintSync({
-      cliPath: settings.agyCliPath,
-      prompt,
-      model,
-      timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
-    });
+    const result = useCodex
+      ? await runCodexExecSync({
+          cliPath: settings.codexCliPath,
+          prompt,
+          model,
+          timeoutSec: Math.max(settings.codexTimeoutSec || 180, 180),
+        })
+      : await runAgyPrintSync({
+          cliPath: settings.agyCliPath,
+          prompt,
+          model,
+          timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
+        });
 
     const plan = parseStoryboardPlanJson(result.text, {
       aspectRatio,
+      imageModel: defaultImageModel,
+      audioModel: defaultAudioModel,
       videoModel,
       voice,
       existingCharacters,

@@ -2,8 +2,21 @@ export type WorkflowNodeType = 'note' | 'text' | 'image' | 'video';
 
 export type WorkflowNodeStatus = 'idle' | 'running' | 'success' | 'error';
 
-export type ProviderKind = 'agy' | 'gflow' | 'openrouter' | 'replicate' | 'cyberbara';
-export type AiTextProviderMode = 'auto' | 'agy' | 'openrouter' | 'cyberbara';
+export type ProviderKind =
+  | 'agy'
+  | 'codex'
+  | 'gflow'
+  | 'openrouter'
+  | 'replicate'
+  | 'cyberbara';
+export type AiTextProviderMode =
+  | 'auto'
+  | 'agy'
+  | 'codex'
+  | 'openrouter'
+  | 'cyberbara';
+export type RuntimeMode = 'flow' | 'hybrid-comfyui' | 'local-cli';
+export type LocalCliProvider = 'codex' | 'agy';
 export type StorageProviderKind =
   | 'local'
   | 'disabled'
@@ -30,6 +43,12 @@ export interface WorkflowNodeData extends Record<string, unknown> {
 }
 
 export interface ProviderSettings {
+  // High-level Studio runtime mode
+  runtimeMode: RuntimeMode;
+  localCliProvider: LocalCliProvider;
+  localImageProvider: LocalCliProvider;
+  outputDirRoot: string;
+
   // Google Flow (gflow CLI & MCP) settings
   gflowTransport: GflowTransportMode;
   flowMcpUrl: string;
@@ -58,6 +77,11 @@ export interface ProviderSettings {
   agyCliPath: string;
   agyDefaultModel: string;
   agyTimeoutSec: number;
+
+  // OpenAI Codex CLI (`codex exec`) settings for local AI & native image_gen
+  codexCliPath: string;
+  codexDefaultModel: string;
+  codexTimeoutSec: number;
 
   // Optional external BYOK providers
   openrouterApiKey: string;

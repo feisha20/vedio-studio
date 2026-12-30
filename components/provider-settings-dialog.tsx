@@ -17,6 +17,7 @@ import {
 import { toast } from 'sonner';
 
 import type { AgyModelInfo, AgyStatusSnapshot } from '@/lib/agy/types';
+import type { CodexModelInfo, CodexStatusSnapshot } from '@/lib/codex/types';
 import type { GflowStatusSnapshot } from '@/lib/gflow/types';
 import {
   DEFAULT_PROVIDER_SETTINGS,
@@ -145,13 +146,13 @@ function GflowSettingsFields({
 
   return (
     <div className="space-y-2.5">
-      {/* Visible above the fold: Hybrid Video Engine selector */}
+      {/* Visible above the fold: Runtime Mode selector */}
       <div className="space-y-1.5 rounded-lg border border-cyan-200/80 bg-cyan-50/50 p-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Label htmlFor="set-video-engine-top" className="text-[11px] font-semibold text-slate-800">
-            运行方式 / 视频生成引擎
+          <Label htmlFor="set-runtime-mode-top" className="text-[11px] font-semibold text-slate-800">
+            运行模式（全局）
           </Label>
-          {settings.videoEngine === 'comfyui' && onOpenComfyTab ? (
+          {settings.runtimeMode !== 'flow' && onOpenComfyTab ? (
             <button
               type="button"
               onClick={onOpenComfyTab}
@@ -162,28 +163,46 @@ function GflowSettingsFields({
           ) : null}
         </div>
         <Select
-          value={settings.videoEngine}
-          onValueChange={(value) =>
-            onChange('videoEngine', value as ProviderSettings['videoEngine'])
-          }
+          value={settings.runtimeMode}
+          onValueChange={(value) => {
+            const next = value as ProviderSettings['runtimeMode'];
+            onChange('runtimeMode', next);
+            onChange('videoEngine', next === 'flow' ? 'gflow' : 'comfyui');
+          }}
         >
           <SelectTrigger
-            id="set-video-engine-top"
+            id="set-runtime-mode-top"
             size="sm"
             className="h-7 w-full border-slate-200 bg-white text-xs text-slate-900"
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent className="border-slate-200 bg-white text-slate-900">
-            <SelectItem value="gflow" className="text-xs">
-              Google Flow（Omni / Veo）
+            <SelectItem value="flow" className="text-xs">
+              Google Flow 全流程（Flow 生图 + Omni / Veo）
             </SelectItem>
-            <SelectItem value="comfyui" className="text-xs">
+            <SelectItem value="hybrid-comfyui" className="text-xs">
               混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
+            </SelectItem>
+            <SelectItem value="local-cli" className="text-xs">
+              纯本地模式：Codex / Antigravity CLI（AI+生图）+ MiniMax H3（零 Flow）
             </SelectItem>
           </SelectContent>
         </Select>
+        {settings.runtimeMode === 'local-cli' ? (
+          <p className="text-[10px] leading-4 text-emerald-800">
+            当前为纯本地模式：<strong>不依赖 Google Flow</strong>。AI 导演、生图与角色定妆全走 Codex / Antigravity CLI，配音走本地 Edge TTS，视频走 ComfyUI MiniMax H3，产物按画布名称分目录保存在 <code>output/</code>。
+          </p>
+        ) : null}
       </div>
+
+      {settings.runtimeMode === 'local-cli' ? (
+        <LocalCliModeSettingsCard
+          settings={settings}
+          fieldErrors={fieldErrors}
+          onChange={onChange}
+        />
+      ) : null}
 
       <div className="grid gap-2.5 sm:grid-cols-2">
         <div className="grid gap-1">
@@ -468,6 +487,189 @@ function GflowSettingsFields({
             <Zap className="size-3 text-indigo-600" aria-hidden="true" />
           )}
           测试连接
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function LocalCliModeSettingsCard({
+  settings,
+  fieldErrors,
+  onChange,
+}: {
+  settings: ProviderSettings;
+  fieldErrors: Partial<Record<keyof ProviderSettings, string>>;
+  onChange: <K extends keyof ProviderSettings>(
+    key: K,
+    value: ProviderSettings[K]
+  ) => void;
+}) {
+  const [codexModels, setCodexModels] = useState<CodexModelInfo[]>([]);
+  const [codexStatus, setCodexStatus] = useState<CodexStatusSnapshot | null>(null);
+  const [testingCodex, setTestingCodex] = useState(false);
+
+  useEffect(() => {
+    void fetch('/api/codex/models', { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((j) => {
+        if (j.code === 0 && Array.isArray(j.data?.models)) {
+          setCodexModels(j.data.models as CodexModelInfo[]);
+        }
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const handleTestCodex = async () => {
+    try {
+      setTestingCodex(true);
+      await saveProviderSettings(settings);
+      const res = await fetch('/api/codex/status', { cache: 'no-store' });
+      const json = await res.json();
+      if (json.code === 0 && json.data?.status) {
+        const snap = json.data.status as CodexStatusSnapshot;
+        setCodexStatus(snap);
+        if (snap.ok) {
+          toast.success(`Codex CLI 就绪：${snap.version || ''} · ${snap.modelsCount} 个模型`);
+        } else {
+          toast.error(snap.error || 'Codex CLI 不可用');
+        }
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '检测 Codex 失败');
+    } finally {
+      setTestingCodex(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2.5 rounded-lg border border-emerald-200 bg-emerald-50/50 p-2.5">
+      <div className="grid gap-2.5 sm:grid-cols-2">
+        <div className="grid gap-1">
+          <Label htmlFor="set-local-cli-provider" className="text-[11px] font-medium text-slate-700">
+            默认 AI 导演 / 文本引擎
+          </Label>
+          <Select
+            value={settings.localCliProvider}
+            onValueChange={(value) =>
+              onChange('localCliProvider', value as ProviderSettings['localCliProvider'])
+            }
+          >
+            <SelectTrigger id="set-local-cli-provider" size="sm" className="h-7 border-slate-200 bg-white text-xs text-slate-900">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="border-slate-200 bg-white text-slate-900">
+              <SelectItem value="codex" className="text-xs">Codex CLI</SelectItem>
+              <SelectItem value="agy" className="text-xs">Antigravity CLI</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="grid gap-1">
+          <Label htmlFor="set-local-img-provider" className="text-[11px] font-medium text-slate-700">
+            默认本地生图引擎
+          </Label>
+          <Select
+            value={settings.localImageProvider}
+            onValueChange={(value) =>
+              onChange('localImageProvider', value as ProviderSettings['localImageProvider'])
+            }
+          >
+            <SelectTrigger id="set-local-img-provider" size="sm" className="h-7 border-slate-200 bg-white text-xs text-slate-900">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="border-slate-200 bg-white text-slate-900">
+              <SelectItem value="codex" className="text-xs">Codex 原生生图（image_gen）</SelectItem>
+              <SelectItem value="agy" className="text-xs">Antigravity 原生生图（Nano Banana）</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="grid gap-1">
+          <Label htmlFor="set-codex-model" className="text-[11px] font-medium text-slate-700">
+            Codex 默认模型
+          </Label>
+          {codexModels.length > 0 ? (
+            <Select
+              value={
+                codexModels.some((m) => m.id === settings.codexDefaultModel)
+                  ? settings.codexDefaultModel
+                  : codexModels[0].id
+              }
+              onValueChange={(v) => onChange('codexDefaultModel', v)}
+            >
+              <SelectTrigger id="set-codex-model" size="sm" className="h-7 border-slate-200 bg-white text-xs text-slate-900">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className="max-h-60 border-slate-200 bg-white text-slate-900">
+                {codexModels.map((m) => (
+                  <SelectItem key={m.id} value={m.id} className="text-xs">
+                    {m.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          ) : (
+            <Input
+              id="set-codex-model"
+              value={settings.codexDefaultModel}
+              onChange={(e) => onChange('codexDefaultModel', e.target.value)}
+              placeholder="gpt-6.2-sol"
+              className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+            />
+          )}
+        </div>
+
+        <div className="grid gap-1">
+          <Label htmlFor="set-codex-timeout" className="text-[11px] font-medium text-slate-700">
+            Codex 单次超时（秒）
+          </Label>
+          <Input
+            id="set-codex-timeout"
+            type="number"
+            min={30}
+            max={900}
+            value={settings.codexTimeoutSec}
+            onChange={(e) =>
+              onChange('codexTimeoutSec', Math.max(30, Math.min(900, Number(e.target.value || 300))))
+            }
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+          />
+        </div>
+
+        <div className="grid gap-1 sm:col-span-2">
+          <Label htmlFor="outputDirRoot" className="text-[11px] font-medium text-slate-700">
+            产物输出根目录（每个画布自动按名称创建独立子文件夹）
+          </Label>
+          <Input
+            id="outputDirRoot"
+            value={settings.outputDirRoot}
+            onChange={(e) => onChange('outputDirRoot', e.target.value)}
+            placeholder="/Users/linjt/Documents/projects/vedio-studio/output"
+            className="h-7 border-slate-200 bg-white text-xs text-slate-900"
+          />
+          <FieldError message={fieldErrors.outputDirRoot} />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-emerald-200/70 bg-white px-2 py-1.5 text-[11px] text-slate-600">
+        <span>
+          {codexStatus
+            ? codexStatus.ok
+              ? `Codex ${codexStatus.version || ''} · 就绪（${codexStatus.modelsCount} 模型）`
+              : codexStatus.error || 'Codex 不可用'
+            : '检测本机 Codex CLI 登录态与模型缓存'}
+        </span>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={testingCodex}
+          onClick={() => void handleTestCodex()}
+          className="h-6 gap-1 border-slate-200 bg-white px-2 text-[11px] text-slate-800 hover:bg-slate-50"
+        >
+          {testingCodex ? <LoaderCircle className="size-3 animate-spin" aria-hidden="true" /> : <Zap className="size-3 text-emerald-600" aria-hidden="true" />}
+          测试 Codex
         </Button>
       </div>
     </div>
@@ -927,7 +1129,8 @@ function AgySettingsFields({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="border-slate-200 bg-white text-slate-900">
-              <SelectItem value="auto" className="text-xs">自动（优先 Antigravity）</SelectItem>
+              <SelectItem value="auto" className="text-xs">自动（按当前运行模式）</SelectItem>
+              <SelectItem value="codex" className="text-xs">仅 Codex CLI</SelectItem>
               <SelectItem value="agy" className="text-xs">仅 Antigravity CLI</SelectItem>
               <SelectItem value="openrouter" className="text-xs">仅 OpenRouter</SelectItem>
               <SelectItem value="cyberbara" className="text-xs">仅 Cyberbara</SelectItem>
@@ -1380,13 +1583,15 @@ export function ProviderSettingsDialog({
             <TabsContent value="comfyui" className="mt-3 space-y-2.5">
               <div className="grid gap-1 rounded-lg border border-cyan-200/80 bg-cyan-50/50 p-2.5">
                 <Label htmlFor="set-video-engine-tab" className="text-[11px] font-semibold text-slate-800">
-                  视频生成引擎
+                  运行模式（全局）
                 </Label>
                 <Select
-                  value={settings.videoEngine}
-                  onValueChange={(value) =>
-                    handleChange('videoEngine', value as ProviderSettings['videoEngine'])
-                  }
+                  value={settings.runtimeMode}
+                  onValueChange={(value) => {
+                    const next = value as ProviderSettings['runtimeMode'];
+                    handleChange('runtimeMode', next);
+                    handleChange('videoEngine', next === 'flow' ? 'gflow' : 'comfyui');
+                  }}
                 >
                   <SelectTrigger
                     id="set-video-engine-tab"
@@ -1396,11 +1601,14 @@ export function ProviderSettingsDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent className="border-slate-200 bg-white text-slate-900">
-                    <SelectItem value="gflow" className="text-xs">
-                      Google Flow（Omni / Veo）
+                    <SelectItem value="flow" className="text-xs">
+                      Google Flow 全流程（Flow 生图 + Omni / Veo）
                     </SelectItem>
-                    <SelectItem value="comfyui" className="text-xs">
+                    <SelectItem value="hybrid-comfyui" className="text-xs">
                       混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
+                    </SelectItem>
+                    <SelectItem value="local-cli" className="text-xs">
+                      纯本地模式：Codex / Antigravity CLI（AI+生图）+ MiniMax H3（零 Flow）
                     </SelectItem>
                   </SelectContent>
                 </Select>
@@ -1415,7 +1623,12 @@ export function ProviderSettingsDialog({
               />
             </TabsContent>
 
-            <TabsContent value="agy" className="mt-3">
+            <TabsContent value="agy" className="mt-3 space-y-3">
+              <LocalCliModeSettingsCard
+                settings={settings}
+                fieldErrors={fieldErrors}
+                onChange={handleChange}
+              />
               <AgySettingsFields
                 settings={settings}
                 onChange={handleChange}

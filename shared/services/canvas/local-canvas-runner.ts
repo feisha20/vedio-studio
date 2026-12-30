@@ -1,11 +1,33 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { unlink } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
+
+import {
+  cancelCodexAsyncTask,
+  pollCodexAsyncTask,
+  resolveCodexCliPath,
+  submitCodexAsyncTask,
+} from '@/lib/codex/client';
+import {
+  cancelCliImageAsyncTask,
+  pollCliImageAsyncTask,
+  submitCliImageAsyncTask,
+  type CliImageReference,
+} from '@/lib/local-cli/image-tasks';
+import { synthesizeLocalTts } from '@/lib/audio/local-tts';
+import {
+  assembleVideosWithFfmpeg,
+  computeShotTimeline,
+  probeVideoDuration,
+  splitNarrationAcrossShots,
+  type VoiceLineInput,
+} from '@/lib/gflow/ffmpeg-assemble';
 
 export function appendSceneContinuityDirectiveIfNeeded(
   prompt: string,
@@ -87,7 +109,10 @@ import {
   startCharacterAsyncTask,
 } from '@/lib/gflow/character-tasks';
 import { GflowClient } from '@/lib/gflow/client';
-import { stripCharacterBackdropClause } from '@/lib/gflow/flow-mcp-client';
+import {
+  selectBalancedImageReferences,
+  stripCharacterBackdropClause,
+} from '@/lib/gflow/flow-mcp-client';
 import type {
   GflowCharacter,
   GflowImageModel,
@@ -98,11 +123,16 @@ import type {
 } from '@/lib/gflow/types';
 import { runOpenRouterText } from '@/lib/openrouter';
 import {
+  buildCanvasOutputRelativePath,
   importLocalFileIntoMediaDir,
   LOCAL_MEDIA_ROOT,
   resolveLocalMediaPathFromUrl,
+  resolveOutputRoot,
   resolveSafeLocalMediaPath,
+  resolveSafeOutputMediaPath,
+  sanitizeOutputFolderName,
   saveLocalMediaBuffer,
+  type CanvasOutputCategory,
 } from '@/lib/storage/local';
 import type { ProviderSettings } from '@/lib/types';
 import {
@@ -199,15 +229,18 @@ function getPrimaryMediaInput(descriptor: CanvasMediaTaskDescriptor) {
   return { mediaUrl: null, mediaKind: null };
 }
 
-export function resolveUpstreamInputRef(item: {
-  url: string;
-  localPath?: string | null;
-  flowMediaId?: string | null;
-}): string {
+export function resolveUpstreamInputRef(
+  item: {
+    url: string;
+    localPath?: string | null;
+    flowMediaId?: string | null;
+  },
+  customOutputRoot?: string | null
+): string {
   if (item.localPath && path.isAbsolute(item.localPath)) {
     return item.localPath;
   }
-  const resolvedLocal = resolveLocalMediaPathFromUrl(item.url);
+  const resolvedLocal = resolveLocalMediaPathFromUrl(item.url, customOutputRoot);
   if (resolvedLocal) {
     return resolvedLocal;
   }
@@ -215,6 +248,56 @@ export function resolveUpstreamInputRef(item: {
     return item.flowMediaId;
   }
   return item.url;
+}
+
+function resolveCanvasTargetMediaPath({
+  canvas,
+  settings,
+  category,
+  label,
+  runId,
+  ext,
+}: {
+  canvas: { id: string; title: string; outputFolder?: string | null };
+  settings: ProviderSettings;
+  category: CanvasOutputCategory;
+  label: string;
+  runId: string;
+  ext: string;
+}) {
+  const folder =
+    canvas.outputFolder?.trim() ||
+    sanitizeOutputFolderName(canvas.title, canvas.id);
+  const rel = buildCanvasOutputRelativePath({
+    outputFolder: folder,
+    category,
+    label,
+    runId,
+    ext,
+  });
+  return resolveSafeOutputMediaPath(rel, settings.outputDirRoot);
+}
+
+interface LocalAssembleTaskRecord {
+  status: 'running' | 'completed' | 'failed';
+  absPath: string;
+  url: string;
+  key: string;
+  statusMessage: string;
+  error: string | null;
+  durationSec?: number;
+  size?: number;
+}
+
+const globalForLocalAssemble = globalThis as typeof globalThis & {
+  __localAssembleTasks?: Map<string, LocalAssembleTaskRecord>;
+};
+
+function getLocalAssembleRegistry() {
+  if (!globalForLocalAssemble.__localAssembleTasks) {
+    globalForLocalAssemble.__localAssembleTasks = new Map();
+  }
+  return globalForLocalAssemble.__localAssembleTasks;
 }
 
 function inferGflowVideoMode({
@@ -305,7 +388,7 @@ function buildGflowJobPayload({
       ...descriptor.inputs.imageInputs,
       ...descriptor.inputs.styleReferenceInputs,
       ...descriptor.inputs.omniReferenceInputs,
-    ].map(resolveUpstreamInputRef);
+    ].map((item) => resolveUpstreamInputRef(item, settings.outputDirRoot));
 
     const rawRes = String(nodeData.resolution || '').toLowerCase();
     const isAgentCentricComposer =
@@ -384,8 +467,12 @@ function buildGflowJobPayload({
         ? videoNode.maxCredits
         : settings.gflowMaxCredits;
 
-  const images = descriptor.inputs.imageInputs.map(resolveUpstreamInputRef);
-  const videos = descriptor.inputs.videoInputs.map(resolveUpstreamInputRef);
+  const images = descriptor.inputs.imageInputs.map((item) =>
+    resolveUpstreamInputRef(item, settings.outputDirRoot)
+  );
+  const videos = descriptor.inputs.videoInputs.map((item) =>
+    resolveUpstreamInputRef(item, settings.outputDirRoot)
+  );
   const audioItems = descriptor.inputs.audioInputs;
 
   let voiceoverRef: string | null = null;
@@ -721,16 +808,31 @@ export async function executeLocalCanvasNode({
   }
 
   const nodeData = normalizeCanvasNodeData(node.type, node.data);
-  const resolveTextNodeProvider = (): 'agy' | 'openrouter' | 'cyberbara' => {
+  const resolveTextNodeProvider = (): 'agy' | 'codex' | 'openrouter' | 'cyberbara' => {
     if (
       settings.aiTextProvider === 'agy' ||
+      settings.aiTextProvider === 'codex' ||
       settings.aiTextProvider === 'openrouter' ||
       settings.aiTextProvider === 'cyberbara'
     ) {
       return settings.aiTextProvider;
     }
+    if (settings.runtimeMode === 'local-cli') {
+      if (settings.localCliProvider === 'codex' && resolveCodexCliPath(settings.codexCliPath)) {
+        return 'codex';
+      }
+      if (resolveAgyCliPath(settings.agyCliPath)) {
+        return 'agy';
+      }
+      if (resolveCodexCliPath(settings.codexCliPath)) {
+        return 'codex';
+      }
+    }
     if (resolveAgyCliPath(settings.agyCliPath)) {
       return 'agy';
+    }
+    if (resolveCodexCliPath(settings.codexCliPath)) {
+      return 'codex';
     }
     if (settings.openrouterApiKey.trim()) {
       return 'openrouter';
@@ -744,6 +846,11 @@ export async function executeLocalCanvasNode({
   const providerName =
     descriptor.kind === 'text' ? resolveTextNodeProvider() : descriptor.provider;
 
+  if (providerName === 'codex' && !resolveCodexCliPath(settings.codexCliPath)) {
+    throw new Error(
+      '未检测到本机 Codex CLI，请先安装 @openai/codex 并执行 codex login，或在设置中指定路径。'
+    );
+  }
   if (providerName === 'agy' && !resolveAgyCliPath(settings.agyCliPath)) {
     throw new Error(
       '未检测到本机 Antigravity CLI（agy），请先安装并执行 agy login，或在「工作台设置」中指定可执行路径/切换第三方密钥。'
@@ -806,6 +913,60 @@ export async function executeLocalCanvasNode({
   });
 
   if (descriptor.kind === 'text') {
+    if (providerName === 'codex') {
+      const imageLocalPaths = descriptor.inputs.imageInputs
+        .map(
+          (item) =>
+            item.localPath ||
+            resolveLocalMediaPathFromUrl(item.url, settings.outputDirRoot)
+        )
+        .filter((p): p is string => Boolean(p));
+
+      const composedPrompt = composeAgyCanvasPrompt({
+        prompt: descriptor.prompt,
+        contextText: descriptor.inputs.textInputs.map((item) => item.text),
+        imageLocalPaths,
+      });
+
+      const task = submitCodexAsyncTask({
+        cliPath: settings.codexCliPath,
+        prompt: composedPrompt,
+        model: settings.codexDefaultModel,
+        cwd: process.cwd(),
+        addDirs: [resolveOutputRoot(settings.outputDirRoot), LOCAL_MEDIA_ROOT],
+        imagePaths: imageLocalPaths,
+        sandboxMode: 'read-only',
+        timeoutSec: settings.codexTimeoutSec,
+      });
+
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'running',
+        aiTaskId: task.taskId,
+        responsePayload: {
+          codexModel: task.model,
+          startedAt: task.startedAt,
+        },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'running',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastScene: descriptor.scene,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'running', aiTaskId: task.taskId },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? canvas.revision,
+      };
+    }
+
     if (providerName === 'agy') {
       const resolvedModel = normalizeAgyModelForExecution(
         descriptor.model,
@@ -916,6 +1077,123 @@ export async function executeLocalCanvasNode({
   }
 
   if (descriptor.kind === 'character') {
+    // Pure local CLI mode: generate portrait directly via Codex / Antigravity CLI (zero Flow dependency)
+    if (settings.runtimeMode === 'local-cli') {
+      const existingAvatar =
+        nodeData.nodeType === 'character' ? nodeData.avatar : null;
+      const fallbackAvatar = descriptor.avatarImage;
+      const characterName = descriptor.characterName || '未命名角色';
+      if (descriptor.characterMode === 'existing' && (existingAvatar?.url || fallbackAvatar?.url)) {
+        const completedAt = nowIso();
+        const chosen = existingAvatar?.url ? existingAvatar : fallbackAvatar!;
+        const nodePatch: CanvasNodePatch = {
+          nodeId,
+          status: 'success',
+          errorMessage: null,
+          lastRunId: run.id,
+          lastCompletedAt: completedAt,
+          lastScene: descriptor.scene,
+          costCredits: 0,
+          characterMode: 'existing',
+          characterName,
+          entityId: descriptor.entityId || `local:${characterName}`,
+          avatar: {
+            url: chosen.url,
+            source: 'generated',
+            localPath: chosen.localPath || null,
+          },
+        };
+        const updatedRun = await updateLocalCanvasRun({
+          canvasId,
+          runId: run.id,
+          status: 'success',
+          costCredits: 0,
+          finishedAt: completedAt,
+          responsePayload: { localCharacter: true, characterName },
+        });
+        const updatedCanvas = await applyLocalCanvasNodePatch({
+          canvasId,
+          patch: nodePatch,
+        });
+        return {
+          run: updatedRun || run,
+          nodePatch,
+          revision: updatedCanvas?.revision ?? canvas.revision,
+        };
+      }
+
+      const cliProvider = settings.localImageProvider || 'codex';
+      const target = resolveCanvasTargetMediaPath({
+        canvas,
+        settings,
+        category: 'characters',
+        label: characterName,
+        runId: run.id,
+        ext: '.png',
+      });
+      const charRefs: CliImageReference[] = [];
+      const seedAvatarPath =
+        fallbackAvatar?.localPath ||
+        (fallbackAvatar?.url
+          ? resolveLocalMediaPathFromUrl(fallbackAvatar.url, settings.outputDirRoot)
+          : null);
+      if (seedAvatarPath && existsSync(seedAvatarPath)) {
+        charRefs.push({
+          absPath: seedAvatarPath,
+          role: 'character',
+          label: characterName,
+        });
+      }
+      const portraitPrompt = descriptor.bodyPrompt
+        ? `${descriptor.prompt}\n角色三视图与全身补充：${descriptor.bodyPrompt}`
+        : descriptor.prompt;
+      const task = submitCliImageAsyncTask({
+        provider: cliProvider,
+        prompt: portraitPrompt,
+        aspectRatio: descriptor.bodyPrompt ? '16:9' : '1:1',
+        resolution: '1K',
+        referenceImages: charRefs,
+        targetAbsPath: target.absPath,
+        isCharacterPortrait: true,
+        codexCliPath: settings.codexCliPath,
+        codexModel: settings.codexDefaultModel,
+        codexTimeoutSec: settings.codexTimeoutSec,
+        agyCliPath: settings.agyCliPath,
+        agyModel: settings.agyDefaultModel,
+        agyTimeoutSec: settings.agyTimeoutSec,
+        outputRoot: settings.outputDirRoot,
+      });
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'running',
+        aiTaskId: task.taskId,
+        responsePayload: {
+          cliProvider,
+          targetAbsPath: target.absPath,
+          targetUrl: target.url,
+          targetKey: target.key,
+          characterName,
+          statusMessage: task.statusMessage,
+        },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'running',
+        errorMessage: null,
+        lastRunId: run.id,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || { ...run, status: 'running', aiTaskId: task.taskId },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? canvas.revision,
+      };
+    }
+
     const projectId =
       canvas.flowProjectId?.trim() ||
       settings.gflowDefaultProjectId?.trim() ||
@@ -1196,6 +1474,367 @@ export async function executeLocalCanvasNode({
     };
   }
 
+  // Pure local CLI image generation (Codex image_gen / Antigravity image-generator)
+  if (
+    nodeData.nodeType === 'image' &&
+    (descriptor.provider === 'codex' ||
+      descriptor.provider === 'agy' ||
+      settings.runtimeMode === 'local-cli')
+  ) {
+    const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
+    const cliProvider: 'codex' | 'agy' =
+      descriptor.provider === 'codex'
+        ? 'codex'
+        : descriptor.provider === 'agy'
+          ? 'agy'
+          : settings.localImageProvider || 'codex';
+    const target = resolveCanvasTargetMediaPath({
+      canvas,
+      settings,
+      category: 'images',
+      label: nodeData.title || '关键帧',
+      runId: run.id,
+      ext: '.png',
+    });
+
+    const rawImgPaths = [
+      ...mediaDescriptor.inputs.imageInputs,
+      ...mediaDescriptor.inputs.styleReferenceInputs,
+      ...mediaDescriptor.inputs.omniReferenceInputs,
+    ]
+      .map((item) => resolveUpstreamInputRef(item, settings.outputDirRoot))
+      .filter((p) => path.isAbsolute(p) && existsSync(p));
+
+    const charByPath = new Map<string, string>();
+    const rawCharPaths: string[] = [];
+    for (const ch of mediaDescriptor.inputs.characterInputs) {
+      const p =
+        ch.avatarLocalPath ||
+        (ch.avatarUrl
+          ? resolveLocalMediaPathFromUrl(ch.avatarUrl, settings.outputDirRoot)
+          : null);
+      if (p && existsSync(p)) {
+        rawCharPaths.push(p);
+        charByPath.set(p, ch.characterName);
+      }
+    }
+
+    const balancedPaths = selectBalancedImageReferences(
+      rawImgPaths,
+      rawCharPaths,
+      3
+    );
+    const referenceImages: CliImageReference[] = balancedPaths.map((absPath) => {
+      const charName = charByPath.get(absPath);
+      if (charName) {
+        return { absPath, role: 'character', label: charName };
+      }
+      if (rawImgPaths[0] === absPath) {
+        return { absPath, role: 'scene' };
+      }
+      return { absPath, role: 'reference' };
+    });
+
+    const effectivePrompt = appendSceneContinuityDirectiveIfNeeded(
+      mediaDescriptor.prompt,
+      rawImgPaths.length > 0
+    );
+
+    const task = submitCliImageAsyncTask({
+      provider: cliProvider,
+      prompt: effectivePrompt,
+      aspectRatio: nodeData.aspectRatio || '16:9',
+      resolution: String(nodeData.resolution || '1K'),
+      referenceImages,
+      targetAbsPath: target.absPath,
+      codexCliPath: settings.codexCliPath,
+      codexModel: settings.codexDefaultModel,
+      codexTimeoutSec: settings.codexTimeoutSec,
+      agyCliPath: settings.agyCliPath,
+      agyModel: settings.agyDefaultModel,
+      agyTimeoutSec: settings.agyTimeoutSec,
+      outputRoot: settings.outputDirRoot,
+    });
+
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId: run.id,
+      status: 'running',
+      aiTaskId: task.taskId,
+      responsePayload: {
+        cliProvider,
+        targetAbsPath: target.absPath,
+        targetUrl: target.url,
+        targetKey: target.key,
+        referenceCount: referenceImages.length,
+        statusMessage: task.statusMessage,
+      },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId,
+      status: 'running',
+      errorMessage: null,
+      lastRunId: run.id,
+      lastScene: mediaDescriptor.scene,
+      costCredits: 0,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: nextRun || { ...run, status: 'running', aiTaskId: task.taskId },
+      nodePatch,
+      revision: updatedCanvas?.revision ?? canvas.revision,
+    };
+  }
+
+  // Standalone local TTS (zero Google Flow / gflow CLI dependency)
+  if (
+    nodeData.nodeType === 'audio' &&
+    (descriptor.provider === 'local' || settings.runtimeMode === 'local-cli')
+  ) {
+    const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
+    const target = resolveCanvasTargetMediaPath({
+      canvas,
+      settings,
+      category: 'audio',
+      label: nodeData.title || '旁白配音',
+      runId: run.id,
+      ext: '.mp3',
+    });
+    try {
+      const ttsRes = await synthesizeLocalTts({
+        text: mediaDescriptor.prompt,
+        voice: nodeData.voice || 'zh-CN-XiaoxiaoNeural',
+        rate: nodeData.speechRate || '+0%',
+        pitch: nodeData.speechPitch || '+0Hz',
+        outFileAbs: target.absPath,
+      });
+      const info = await stat(target.absPath);
+      const durationSec = await probeMediaDurationSec(target.absPath);
+      const media = createGeneratedMedia(target.url, 'audio', {
+        assetId: target.key,
+        mimeType: 'audio/mpeg',
+        size: info.size,
+        durationSec,
+        localPath: target.absPath,
+      });
+      const completedAt = nowIso();
+      const updatedRun = await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'success',
+        outputAsset: media,
+        costCredits: 0,
+        finishedAt: completedAt,
+        responsePayload: { ttsEngine: ttsRes.engine, statusMessage: '本地配音完成' },
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId,
+        status: 'success',
+        errorMessage: null,
+        lastRunId: run.id,
+        lastCompletedAt: completedAt,
+        lastScene: mediaDescriptor.scene,
+        costCredits: 0,
+        audio: media,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: updatedRun || { ...run, status: 'success', finishedAt: completedAt },
+        nodePatch,
+        revision: updatedCanvas?.revision ?? canvas.revision,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await updateLocalCanvasRun({
+        canvasId,
+        runId: run.id,
+        status: 'failed',
+        errorCode: 'local_tts_failed',
+        errorMessage: msg,
+        finishedAt: nowIso(),
+      });
+      await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: { nodeId, status: 'error', errorMessage: msg, lastRunId: run.id },
+      });
+      throw err;
+    }
+  }
+
+  // Standalone local FFmpeg video assembly in local-cli mode (zero Google Flow / gflow CLI dependency)
+  if (
+    settings.runtimeMode === 'local-cli' &&
+    nodeData.nodeType === 'video' &&
+    (descriptor.publicModel === 'gflow-video-assemble' ||
+      nodeData.referenceMode === 'video_assemble')
+  ) {
+    const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
+    const videoNode = nodeData as CanvasVideoNodeData;
+    const clips = mediaDescriptor.inputs.videoInputs
+      .map((item) => resolveUpstreamInputRef(item, settings.outputDirRoot))
+      .filter((p) => path.isAbsolute(p) && existsSync(p));
+    if (clips.length === 0) {
+      throw new Error('请先连接至少一段已生成的上游视频再进行拼接。');
+    }
+
+    const target = resolveCanvasTargetMediaPath({
+      canvas,
+      settings,
+      category: 'final',
+      label: nodeData.title || '最终成片',
+      runId: run.id,
+      ext: '.mp4',
+    });
+    const assembleOpts = normalizeCanvasAssembleOptions(videoNode.assembleOptions);
+    const firstAudio = mediaDescriptor.inputs.audioInputs[0];
+    const voiceoverAbs = firstAudio
+      ? resolveUpstreamInputRef(firstAudio, settings.outputDirRoot)
+      : null;
+    const voiceoverText =
+      (typeof firstAudio?.prompt === 'string' && firstAudio.prompt.trim()) || '';
+    const musicAbs = assembleOpts.musicUrl
+      ? resolveLocalMediaPathFromUrl(assembleOpts.musicUrl, settings.outputDirRoot)
+      : null;
+
+    const taskId = `localasm-${randomUUID()}`;
+    const rec: LocalAssembleTaskRecord = {
+      status: 'running',
+      absPath: target.absPath,
+      url: target.url,
+      key: target.key,
+      statusMessage: '正在执行本地 FFmpeg 剪辑拼接（免 Flow）…',
+      error: null,
+    };
+    getLocalAssembleRegistry().set(taskId, rec);
+
+    void (async () => {
+      let ttsDir: string | null = null;
+      try {
+        await mkdir(path.dirname(target.absPath), { recursive: true });
+        const muteVoiceover = assembleOpts.mixPreset === 'dialogue_original';
+        let voiceLines: VoiceLineInput[] = [];
+        if (
+          !muteVoiceover &&
+          assembleOpts.voiceoverSync !== 'whole' &&
+          voiceoverText &&
+          clips.length >= 2
+        ) {
+          try {
+            const rawDurations = await Promise.all(
+              clips.map((c) => probeVideoDuration(c))
+            );
+            const keptDurations = rawDurations.map((d) => {
+              const raw = Math.max(0.1, d || 1);
+              const canTrim =
+                raw > assembleOpts.trimHeadSec + assembleOpts.trimTailSec + 0.8;
+              return canTrim
+                ? raw - assembleOpts.trimHeadSec - assembleOpts.trimTailSec
+                : raw;
+            });
+            const timeline = computeShotTimeline(
+              keptDurations,
+              assembleOpts.transition,
+              assembleOpts.transitionDuration
+            );
+            const lines = splitNarrationAcrossShots(voiceoverText, clips.length);
+            if (lines.some(Boolean)) {
+              ttsDir = await mkdtemp(path.join(os.tmpdir(), 'vs-localvo-'));
+              const built: VoiceLineInput[] = [];
+              for (let i = 0; i < lines.length; i++) {
+                const line = lines[i]?.trim();
+                if (!line) continue;
+                rec.statusMessage = `正在本地合成第 ${i + 1}/${lines.length} 镜旁白…`;
+                const outAudio = path.join(ttsDir, `line-${i}.mp3`);
+                await synthesizeLocalTts({
+                  text: line,
+                  voice: firstAudio?.voice || 'zh-CN-XiaoxiaoNeural',
+                  rate: firstAudio?.speechRate || '+0%',
+                  pitch: firstAudio?.speechPitch || '+0Hz',
+                  outFileAbs: outAudio,
+                });
+                const win = timeline.windows[i];
+                const startSec = win.soloStart + (i === 0 ? 0.35 : 0.2);
+                const maxDurationSec = Math.max(1.2, win.soloEnd - startSec - 0.15);
+                built.push({ file: outAudio, startSec, maxDurationSec, text: line });
+              }
+              voiceLines = built;
+            }
+          } catch {
+            voiceLines = [];
+          }
+        }
+
+        rec.statusMessage = '正在合成视频转场、字幕与响度…';
+        const assembled = await assembleVideosWithFfmpeg({
+          clips,
+          outFile: target.absPath,
+          music: musicAbs && existsSync(musicAbs) ? musicAbs : null,
+          voiceover:
+            muteVoiceover || voiceLines.length > 0
+              ? null
+              : voiceoverAbs && existsSync(voiceoverAbs)
+                ? voiceoverAbs
+                : null,
+          voiceLines:
+            !muteVoiceover && voiceLines.length > 0 ? voiceLines : undefined,
+          voiceoverText: muteVoiceover ? null : voiceoverText || null,
+          subtitleStyle: muteVoiceover ? 'none' : assembleOpts.subtitleStyle,
+          transition: assembleOpts.transition,
+          transitionDuration: assembleOpts.transitionDuration,
+          clipVolume: assembleOpts.clipVolume,
+          musicVolume: assembleOpts.musicVolume,
+          normalizeLoudness: assembleOpts.normalizeLoudness,
+          removeWatermark: false,
+          trimHeadSec: assembleOpts.trimHeadSec,
+          trimTailSec: assembleOpts.trimTailSec,
+          endHoldSec: assembleOpts.endHoldSec,
+        });
+        const info = await stat(assembled.outputFile);
+        rec.durationSec = assembled.durationSec;
+        rec.size = info.size;
+        rec.status = 'completed';
+        rec.statusMessage = `成片剪辑完成（${assembled.durationSec.toFixed(1)}s）`;
+      } catch (err) {
+        rec.status = 'failed';
+        rec.error = err instanceof Error ? err.message : String(err);
+        rec.statusMessage = rec.error;
+      } finally {
+        if (ttsDir) await rm(ttsDir, { recursive: true, force: true }).catch(() => {});
+      }
+    })();
+
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId: run.id,
+      status: 'running',
+      aiTaskId: taskId,
+      responsePayload: { statusMessage: rec.statusMessage },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId,
+      status: 'running',
+      errorMessage: null,
+      lastRunId: run.id,
+      lastScene: mediaDescriptor.scene,
+      costCredits: 0,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: nextRun || { ...run, status: 'running', aiTaskId: taskId },
+      nodePatch,
+      revision: updatedCanvas?.revision ?? canvas.revision,
+    };
+  }
+
   // Google Flow (gflow CLI & MCP) execution path
   if (descriptor.provider === 'gflow') {
     const client = new GflowClient(settings);
@@ -1392,7 +2031,8 @@ export async function executeLocalCanvasNode({
       let lastFrameName: string | null = null;
       if (hasUpstreamImages) {
         const firstRef = resolveUpstreamInputRef(
-          mediaDescriptor.inputs.imageInputs[0]
+          mediaDescriptor.inputs.imageInputs[0],
+          settings.outputDirRoot
         );
         if (firstRef) {
           firstFrameName = await uploadImageToComfy(
@@ -1406,7 +2046,8 @@ export async function executeLocalCanvasNode({
           videoNode.referenceMode !== 'first_frame'
         ) {
           const lastRef = resolveUpstreamInputRef(
-            mediaDescriptor.inputs.imageInputs[1]
+            mediaDescriptor.inputs.imageInputs[1],
+            settings.outputDirRoot
           );
           if (lastRef) {
             lastFrameName = await uploadImageToComfy(
@@ -1421,7 +2062,10 @@ export async function executeLocalCanvasNode({
           mediaDescriptor.inputs.videoInputs[
             mediaDescriptor.inputs.videoInputs.length - 1
           ];
-        const prevVideoRef = resolveUpstreamInputRef(prevVideo);
+        const prevVideoRef = resolveUpstreamInputRef(
+          prevVideo,
+          settings.outputDirRoot
+        );
         if (prevVideoRef && path.isAbsolute(prevVideoRef)) {
           extractedLastFramePath =
             await extractLastStableFrameFromVideo(prevVideoRef);
@@ -1711,14 +2355,43 @@ export async function queryLocalCanvasNodeRun({
         settings.comfyuiAuthToken,
         polled.outputFile
       );
-      const saved = await saveLocalMediaBuffer({
-        buffer: new Uint8Array(downloaded.buffer),
-        category: 'videos',
-        ext: downloaded.ext,
-      });
-      const durationSec = await probeMediaDurationSec(saved.absPath);
-      const media = createGeneratedMedia(saved.url, 'video', {
-        assetId: saved.key,
+      let savedUrl: string;
+      let savedKey: string;
+      let savedAbsPath: string;
+      if (settings.runtimeMode === 'local-cli') {
+        const latestCanvasForPath = await findLocalCanvasDocumentById(canvasId);
+        const targetNode = latestCanvasForPath
+          ? getCanvasNodeById(latestCanvasForPath.graph, run.nodeId)
+          : null;
+        const targetTitle = targetNode
+          ? normalizeCanvasNodeData(targetNode.type, targetNode.data).title
+          : '分镜视频';
+        const target = resolveCanvasTargetMediaPath({
+          canvas: latestCanvasForPath || { id: canvasId, title: canvasId },
+          settings,
+          category: 'videos',
+          label: targetTitle || '分镜视频',
+          runId: run.id,
+          ext: downloaded.ext,
+        });
+        await mkdir(path.dirname(target.absPath), { recursive: true });
+        await writeFile(target.absPath, new Uint8Array(downloaded.buffer));
+        savedUrl = target.url;
+        savedKey = target.key;
+        savedAbsPath = target.absPath;
+      } else {
+        const saved = await saveLocalMediaBuffer({
+          buffer: new Uint8Array(downloaded.buffer),
+          category: 'videos',
+          ext: downloaded.ext,
+        });
+        savedUrl = saved.url;
+        savedKey = saved.key;
+        savedAbsPath = saved.absPath;
+      }
+      const durationSec = await probeMediaDurationSec(savedAbsPath);
+      const media = createGeneratedMedia(savedUrl, 'video', {
+        assetId: savedKey,
         mimeType:
           downloaded.ext === 'webm'
             ? 'video/webm'
@@ -1727,7 +2400,7 @@ export async function queryLocalCanvasNodeRun({
               : 'video/mp4',
         size: downloaded.buffer.byteLength,
         durationSec,
-        localPath: saved.absPath,
+        localPath: savedAbsPath,
       });
       const completedAt = nowIso();
       unregisterComfyPromptTask(promptId);
@@ -2064,7 +2737,318 @@ export async function queryLocalCanvasNodeRun({
     };
   }
 
-  if (run.provider === 'agy') {
+  if (run.aiTaskId?.startsWith('cliimg-')) {
+    const polled = pollCliImageAsyncTask(run.aiTaskId);
+    const payload = (run.responsePayload || {}) as Record<string, unknown>;
+    if (!polled) {
+      const finishedAt = nowIso();
+      const message = '本地 CLI 生图任务记录已失效（可能服务已重启），请重新运行节点。';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'task_not_found',
+        errorMessage: message,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+    }
+    if (polled.status === 'running') {
+      return {
+        run: {
+          ...run,
+          responsePayload: { ...payload, statusMessage: polled.statusMessage },
+        },
+        nodePatch: null,
+        revision: null,
+      };
+    }
+    const finishedAt = polled.finishedAt || nowIso();
+    if (polled.status !== 'completed' || !polled.savedPath) {
+      const msg = polled.error || '本地 CLI 生图失败';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: polled.status === 'canceled' ? 'canceled' : 'failed',
+        errorCode: polled.status === 'canceled' ? 'canceled' : 'cli_image_failed',
+        errorMessage: msg,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: polled.status === 'canceled' ? 'idle' : 'error',
+        errorMessage: polled.status === 'canceled' ? null : msg,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+    }
+    const info = await stat(polled.savedPath).catch(() => null);
+    const mediaUrl = String(payload.targetUrl || '');
+    const mediaKey = String(payload.targetKey || '');
+    const media = createGeneratedMedia(mediaUrl, 'image', {
+      assetId: mediaKey || undefined,
+      size: info?.size,
+      localPath: polled.savedPath,
+    });
+    const isCharRun = run.nodeType === 'character';
+    const charName = String(payload.characterName || '角色');
+    const nodePatch: CanvasNodePatch = isCharRun
+      ? {
+          nodeId: run.nodeId,
+          status: 'success',
+          errorMessage: null,
+          lastRunId: run.id,
+          lastCompletedAt: finishedAt,
+          lastScene: run.scene,
+          costCredits: 0,
+          characterMode: 'existing',
+          characterName: charName,
+          entityId: `local:${charName}`,
+          avatar: media,
+        }
+      : {
+          nodeId: run.nodeId,
+          status: 'success',
+          errorMessage: null,
+          lastRunId: run.id,
+          lastCompletedAt: finishedAt,
+          lastScene: run.scene,
+          costCredits: 0,
+          image: media,
+          imageOutputs: [media],
+          selectedImageIndex: 0,
+        };
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId,
+      status: 'success',
+      outputAsset: media,
+      costCredits: 0,
+      finishedAt,
+      responsePayload: { ...payload, durationSeconds: polled.durationSeconds, statusMessage: '生成完成' },
+    });
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+  }
+
+  if (run.aiTaskId?.startsWith('localasm-')) {
+    const rec = getLocalAssembleRegistry().get(run.aiTaskId);
+    if (!rec) {
+      const finishedAt = nowIso();
+      const msg = '本地剪辑任务记录已失效，请重试。';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'task_not_found',
+        errorMessage: msg,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: msg,
+        lastRunId: run.id,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+    }
+    if (rec.status === 'running') {
+      return {
+        run: {
+          ...run,
+          responsePayload: { ...(run.responsePayload || {}), statusMessage: rec.statusMessage },
+        },
+        nodePatch: null,
+        revision: null,
+      };
+    }
+    const finishedAt = nowIso();
+    if (rec.status === 'failed') {
+      const msg = rec.error || '本地剪辑失败';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'local_assemble_failed',
+        errorMessage: msg,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: msg,
+        lastRunId: run.id,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+    }
+    const media = createGeneratedMedia(rec.url, 'video', {
+      assetId: rec.key,
+      mimeType: 'video/mp4',
+      size: rec.size,
+      durationSec: rec.durationSec,
+      localPath: rec.absPath,
+    });
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId,
+      status: 'success',
+      outputAsset: media,
+      costCredits: 0,
+      finishedAt,
+      responsePayload: { ...(run.responsePayload || {}), statusMessage: rec.statusMessage },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId: run.nodeId,
+      status: 'success',
+      errorMessage: null,
+      lastRunId: run.id,
+      lastCompletedAt: finishedAt,
+      lastScene: run.scene,
+      costCredits: 0,
+      video: media,
+      videoHistory: [media],
+      selectedVideoIndex: 0,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return { run: nextRun || run, nodePatch, revision: updatedCanvas?.revision ?? null };
+  }
+
+  if (run.provider === 'codex' && run.aiTaskId?.startsWith('codex-')) {
+    const polled = pollCodexAsyncTask(run.aiTaskId);
+    if (!polled) {
+      const finishedAt = nowIso();
+      const message = 'Codex CLI 任务记录已失效（可能服务已重启），请重新运行节点。';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: 'failed',
+        errorCode: 'task_not_found',
+        errorMessage: message,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: 'error',
+        errorMessage: message,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+        lastScene: run.scene,
+        costCredits: 0,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+    if (polled.status === 'running') {
+      return {
+        run: {
+          ...run,
+          responsePayload: {
+            ...(run.responsePayload || {}),
+            statusMessage: polled.statusMessage,
+          },
+        },
+        nodePatch: null,
+        revision: null,
+      };
+    }
+    const finishedAt = polled.finishedAt || nowIso();
+    if (polled.status !== 'completed' || !polled.text) {
+      const msg = polled.error || 'Codex CLI 执行失败';
+      const nextRun = await updateLocalCanvasRun({
+        canvasId,
+        runId,
+        status: polled.status === 'canceled' ? 'canceled' : 'failed',
+        errorCode: polled.status === 'canceled' ? 'canceled' : 'codex_failed',
+        errorMessage: msg,
+        finishedAt,
+      });
+      const nodePatch: CanvasNodePatch = {
+        nodeId: run.nodeId,
+        status: polled.status === 'canceled' ? 'idle' : 'error',
+        errorMessage: polled.status === 'canceled' ? null : msg,
+        lastRunId: run.id,
+        lastCompletedAt: finishedAt,
+      };
+      const updatedCanvas = await applyLocalCanvasNodePatch({
+        canvasId,
+        patch: nodePatch,
+      });
+      return {
+        run: nextRun || run,
+        nodePatch,
+        revision: updatedCanvas?.revision ?? null,
+      };
+    }
+    const nextRun = await updateLocalCanvasRun({
+      canvasId,
+      runId,
+      status: 'success',
+      costCredits: 0,
+      finishedAt,
+      responsePayload: {
+        ...(run.responsePayload || {}),
+        usage: polled.usage,
+        durationSeconds: polled.durationSeconds,
+      },
+    });
+    const nodePatch: CanvasNodePatch = {
+      nodeId: run.nodeId,
+      status: 'success',
+      errorMessage: null,
+      lastRunId: run.id,
+      lastCompletedAt: finishedAt,
+      lastScene: run.scene,
+      costCredits: 0,
+      plainText: polled.text,
+    };
+    const updatedCanvas = await applyLocalCanvasNodePatch({
+      canvasId,
+      patch: nodePatch,
+    });
+    return {
+      run: nextRun || run,
+      nodePatch,
+      revision: updatedCanvas?.revision ?? null,
+    };
+  }
+
+  if (run.provider === 'agy' && !run.aiTaskId?.startsWith('cliimg-')) {
     const polled = pollAgyAsyncTask(run.aiTaskId);
     if (!polled) {
       const finishedAt = nowIso();
@@ -2591,8 +3575,12 @@ export async function cancelLocalCanvasNodeRun({
     };
   }
 
-  if (run.provider === 'agy' && run.aiTaskId) {
+  if (run.aiTaskId?.startsWith('cliimg-')) {
+    cancelCliImageAsyncTask(run.aiTaskId);
+  } else if (run.provider === 'agy' && run.aiTaskId) {
     cancelAgyAsyncTask(run.aiTaskId);
+  } else if (run.provider === 'codex' && run.aiTaskId?.startsWith('codex-')) {
+    cancelCodexAsyncTask(run.aiTaskId);
   }
 
   if (run.provider === 'comfyui' && run.aiTaskId?.startsWith('comfyui:')) {

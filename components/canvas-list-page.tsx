@@ -140,6 +140,8 @@ export function CanvasListPage({
     null
   );
   const [status, setStatus] = useState<GflowStatusSnapshot | null>(null);
+  const [runtimeMode, setRuntimeMode] = useState<'flow' | 'hybrid-comfyui' | 'local-cli'>('flow');
+  const [localCliProvider, setLocalCliProvider] = useState<'codex' | 'agy'>('codex');
   const [templates, setTemplates] = useState<
     Array<{
       id: string;
@@ -165,16 +167,21 @@ export function CanvasListPage({
   }, []);
 
   useEffect(() => {
+    const localSettings = readProviderSettingsFromLocalStorage();
+    setRuntimeMode(localSettings.runtimeMode);
+    setLocalCliProvider(localSettings.localCliProvider);
     void fetchTemplates();
 
-    void fetch('/api/gflow/status?includeCredits=0', { cache: 'no-store' })
-      .then((res) => res.json())
-      .then((json) => {
-        if (json.code === 0 && json.data?.status) {
-          setStatus(json.data.status as GflowStatusSnapshot);
-        }
-      })
-      .catch(() => undefined);
+    if (localSettings.runtimeMode !== 'local-cli') {
+      void fetch('/api/gflow/status?includeCredits=0', { cache: 'no-store' })
+        .then((res) => res.json())
+        .then((json) => {
+          if (json.code === 0 && json.data?.status) {
+            setStatus(json.data.status as GflowStatusSnapshot);
+          }
+        })
+        .catch(() => undefined);
+    }
   }, [fetchTemplates]);
 
   useEffect(() => {
@@ -342,7 +349,9 @@ export function CanvasListPage({
       <ProviderSettingsDialog
         open={isProviderDialogOpen}
         onOpenChange={setIsProviderDialogOpen}
-        onSaved={() => {
+        onSaved={(saved) => {
+          setRuntimeMode(saved.runtimeMode);
+          setLocalCliProvider(saved.localCliProvider);
           void fetchTemplates();
         }}
       />
@@ -361,7 +370,12 @@ export function CanvasListPage({
             <h1 className="truncate text-[13px] font-semibold text-slate-900">
               Google Flow 视频工作台
             </h1>
-            {status ? (
+            {runtimeMode === 'local-cli' ? (
+              <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 sm:inline-flex">
+                <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+                纯本地模式 · {localCliProvider === 'codex' ? 'Codex' : 'AGY'} CLI + MiniMax H3
+              </span>
+            ) : status ? (
               <span className="hidden items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-700 sm:inline-flex">
                 <span className={`size-1.5 rounded-full ${statusDot}`} aria-hidden="true" />
                 {status.activeTransport === 'flow-mcp'

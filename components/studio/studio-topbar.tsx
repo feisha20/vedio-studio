@@ -94,7 +94,13 @@ interface StudioTopbarProps {
   aiPanelOpen?: boolean;
   onToggleAiPanel?: () => void;
   videoEngine?: 'gflow' | 'comfyui';
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+  localCliProvider?: 'codex' | 'agy';
+  localImageProvider?: 'codex' | 'agy';
+  outputFolder?: string | null;
+  onOpenOutputFolder?: () => void;
   onSwitchCanvasVideoEngine?: (engine: 'gflow' | 'comfyui') => void;
+  onApplyLocalCliToCanvas?: () => void;
   onSettingsSaved?: (settings?: ProviderSettings) => void;
 }
 
@@ -152,7 +158,13 @@ export function StudioTopbar({
   aiPanelOpen = false,
   onToggleAiPanel,
   videoEngine = 'gflow',
+  runtimeMode = 'flow',
+  localCliProvider = 'codex',
+  localImageProvider = 'codex',
+  outputFolder,
+  onOpenOutputFolder,
   onSwitchCanvasVideoEngine,
+  onApplyLocalCliToCanvas,
   onSettingsSaved,
 }: StudioTopbarProps) {
   const [titleDraft, setTitleDraft] = useState(canvasTitle);
@@ -338,9 +350,10 @@ export function StudioTopbar({
   useEffect(() => {
     if (didInitFetchRef.current) return;
     didInitFetchRef.current = true;
+    if (runtimeMode === 'local-cli') return;
     void fetchStatus(false, false);
     void fetchProjects();
-  }, [fetchProjects, fetchStatus]);
+  }, [fetchProjects, fetchStatus, runtimeMode]);
 
   useEffect(() => {
     if (!flowProjectId) return;
@@ -680,7 +693,49 @@ export function StudioTopbar({
           </div>
         </div>
 
-        {/* Center: Sleek 28px Unified Google Flow Pill */}
+        {/* Center: Local CLI Pill OR Unified Google Flow Pill */}
+        {runtimeMode === 'local-cli' ? (
+          <div className="flex shrink-0 items-center rounded-md border border-emerald-200 bg-emerald-50/80 p-0.5 text-xs">
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              title="当前为纯本地模式（不依赖 Google Flow）：AI/生图走 Codex/AGY CLI，视频走 ComfyUI MiniMax H3"
+              className="inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-xs font-semibold text-emerald-800 transition hover:bg-white"
+            >
+              <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
+              纯本地 · {localCliProvider === 'codex' ? 'Codex' : 'AGY'} / {localImageProvider === 'codex' ? 'Codex生图' : 'AGY生图'}
+            </button>
+            <span className="mx-0.5 h-3.5 w-px bg-emerald-200" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => setIsSettingsOpen(true)}
+              className="inline-flex h-6 items-center gap-1 rounded-[5px] px-1.5 text-[11px] font-medium text-cyan-800 transition hover:bg-white"
+            >
+              <span className="size-1.5 rounded-full bg-cyan-500" aria-hidden="true" />
+              MiniMax H3
+            </button>
+            {onApplyLocalCliToCanvas ? (
+              <button
+                type="button"
+                title="把画布内所有图片/视频/音频节点一键切换为纯本地 CLI + ComfyUI MiniMax H3"
+                onClick={onApplyLocalCliToCanvas}
+                className="inline-flex h-6 items-center rounded-[5px] px-1.5 text-[10px] font-medium text-emerald-700 transition hover:bg-white"
+              >
+                套用画布
+              </button>
+            ) : null}
+            <span className="mx-0.5 h-3.5 w-px bg-emerald-200" aria-hidden="true" />
+            <button
+              type="button"
+              onClick={() => onOpenOutputFolder?.()}
+              title={`在访达中打开产物目录：output/${outputFolder || ''}`}
+              className="inline-flex h-6 max-w-[160px] items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium text-slate-700 transition hover:bg-white hover:text-emerald-800"
+            >
+              <FolderKanban className="size-3 shrink-0 text-emerald-600" aria-hidden="true" />
+              <span className="truncate">output/{outputFolder || '作品目录'}</span>
+            </button>
+          </div>
+        ) : (
         <div className="flex shrink-0 items-center rounded-md border border-slate-200/90 bg-slate-50/90 p-0.5 text-xs">
           <button
             type="button"
@@ -767,6 +822,7 @@ export function StudioTopbar({
             ) : null}
           </button>
         </div>
+        )}
 
         {/* Right: Pipeline Run, File Menu, Studio MCP Integration, Settings, Inspector Toggle */}
         <div className="flex shrink-0 items-center gap-0.5">

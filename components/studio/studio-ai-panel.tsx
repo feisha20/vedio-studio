@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 
 import type { AgyModelInfo } from '@/lib/agy/types';
+import type { CodexModelInfo } from '@/lib/codex/types';
 import type { GflowCharacter } from '@/lib/gflow/types';
 import { Button } from '@/shared/components/ui/button';
 import {
@@ -33,14 +34,26 @@ import type {
 } from '@/shared/lib/canvas/agent-actions';
 import type { SerializedCanvasGraph } from '@/shared/lib/canvas/types';
 
+export interface StudioAiCreatedFile {
+  name: string;
+  category: string;
+  url: string;
+  absPath: string;
+  size: number;
+  mimeType: string;
+}
+
 export interface StudioAiChatMessage {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   createdAt: number;
   actionSummaries?: CanvasAgentActionSummary[];
+  createdFiles?: StudioAiCreatedFile[];
   didMutateCanvas?: boolean;
   durationSec?: number | null;
+  engine?: 'agy' | 'codex';
+  creativeMode?: 'fast' | 'autonomous';
   error?: boolean;
 }
 
@@ -53,6 +66,12 @@ interface StudioAiPanelProps {
   characters: GflowCharacter[];
   agyModels: AgyModelInfo[];
   agyDefaultModel: string;
+  codexModels?: CodexModelInfo[];
+  codexDefaultModel?: string;
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+  localCliProvider?: 'codex' | 'agy';
+  outputFolder?: string | null;
+  onOpenOutputFolder?: () => void;
   pendingCount: number;
   queuedPrompt?: { id: number; text: string; autoSend?: boolean } | null;
   getCurrentGraph: () => SerializedCanvasGraph;
@@ -122,6 +141,12 @@ export function StudioAiPanel({
   characters,
   agyModels,
   agyDefaultModel,
+  codexModels = [],
+  codexDefaultModel = 'gpt-6.2-sol',
+  runtimeMode = 'flow',
+  localCliProvider = 'codex',
+  outputFolder,
+  onOpenOutputFolder,
   pendingCount,
   queuedPrompt,
   getCurrentGraph,
@@ -134,9 +159,25 @@ export function StudioAiPanel({
   const storageKey = `studio-ai-chat:${canvasId}`;
   const [messages, setMessages] = useState<StudioAiChatMessage[]>([]);
   const [input, setInput] = useState('');
-  const [selectedModel, setSelectedModel] = useState(
+  const [engine, setEngine] = useState<'codex' | 'agy'>(
+    runtimeMode === 'local-cli' ? localCliProvider : 'agy'
+  );
+  const [creativeMode, setCreativeMode] = useState<'fast' | 'autonomous'>(
+    runtimeMode === 'local-cli' ? 'autonomous' : 'fast'
+  );
+  const [selectedAgyModel, setSelectedAgyModel] = useState(
     agyDefaultModel || 'gemini-4-hydrogen-medium'
   );
+  const [selectedCodexModel, setSelectedCodexModel] = useState(
+    codexDefaultModel || 'gpt-6.2-sol'
+  );
+  const activeModels = engine === 'codex' ? codexModels : agyModels;
+  const selectedModel =
+    engine === 'codex' ? selectedCodexModel : selectedAgyModel;
+  const setSelectedModel = (next: string) => {
+    if (engine === 'codex') setSelectedCodexModel(next);
+    else setSelectedAgyModel(next);
+  };
   const [ignoreSelection, setIgnoreSelection] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [statusText, setStatusText] = useState('');
@@ -150,10 +191,22 @@ export function StudioAiPanel({
   const loadedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (agyDefaultModel && !selectedModel) {
-      setSelectedModel(agyDefaultModel);
+    if (runtimeMode === 'local-cli') {
+      setEngine(localCliProvider);
     }
-  }, [agyDefaultModel, selectedModel]);
+  }, [runtimeMode, localCliProvider]);
+
+  useEffect(() => {
+    if (agyDefaultModel && !selectedAgyModel) {
+      setSelectedAgyModel(agyDefaultModel);
+    }
+  }, [agyDefaultModel, selectedAgyModel]);
+
+  useEffect(() => {
+    if (codexDefaultModel && !selectedCodexModel) {
+      setSelectedCodexModel(codexDefaultModel);
+    }
+  }, [codexDefaultModel, selectedCodexModel]);
 
   useEffect(() => {
     setIgnoreSelection(false);
@@ -241,6 +294,8 @@ export function StudioAiPanel({
               displayName: c.displayName,
             })),
             model: selectedModel || undefined,
+            engine,
+            creativeMode,
           }),
           signal: controller.signal,
         });
@@ -279,6 +334,9 @@ export function StudioAiPanel({
               const actions = Array.isArray(payload.actions)
                 ? (payload.actions as CanvasAgentAction[])
                 : [];
+              const createdFiles = Array.isArray(payload.createdFiles)
+                ? (payload.createdFiles as StudioAiCreatedFile[])
+                : [];
               const durationSec =
                 typeof payload.durationSeconds === 'number'
                   ? payload.durationSeconds
@@ -308,8 +366,11 @@ export function StudioAiPanel({
                   content: reply,
                   createdAt: Date.now(),
                   actionSummaries: summaries,
+                  createdFiles,
                   didMutateCanvas: didMutate,
                   durationSec,
+                  engine,
+                  creativeMode,
                 },
               ]);
             }
@@ -357,6 +418,8 @@ export function StudioAiPanel({
       canvasId,
       canvasTitle,
       characters,
+      creativeMode,
+      engine,
       getCurrentGraph,
       ignoreSelection,
       messages,
@@ -405,7 +468,7 @@ export function StudioAiPanel({
           <span className="shrink-0 text-[13px] font-semibold text-slate-900">
             AI 导演
           </span>
-          {agyModels.length > 0 ? (
+          {activeModels.length > 0 ? (
             <Select value={selectedModel} onValueChange={setSelectedModel}>
               <SelectTrigger
                 aria-label="AI 导演模型"
@@ -415,7 +478,7 @@ export function StudioAiPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent className="max-h-60 border-slate-200 bg-white text-slate-900">
-                {agyModels.map((m) => (
+                {activeModels.map((m) => (
                   <SelectItem key={m.id} value={m.id} className="text-xs">
                     {m.label}
                   </SelectItem>
@@ -449,6 +512,61 @@ export function StudioAiPanel({
             className="inline-flex size-7 items-center justify-center rounded-md text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
           >
             <PanelLeftClose className="size-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {/* Dual Engine + Autonomous Mode Bar */}
+      <div className="flex shrink-0 items-center justify-between gap-1.5 border-b border-slate-100 bg-slate-50/70 px-2.5 py-1.5">
+        <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[10px]">
+          <button
+            type="button"
+            onClick={() => setEngine('codex')}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              engine === 'codex'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Codex
+          </button>
+          <button
+            type="button"
+            onClick={() => setEngine('agy')}
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              engine === 'agy'
+                ? 'bg-indigo-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            AGY
+          </button>
+        </div>
+
+        <div className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 text-[10px]">
+          <button
+            type="button"
+            onClick={() => setCreativeMode('fast')}
+            title="仅输出结构化画布指令，响应更快"
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              creativeMode === 'fast'
+                ? 'bg-slate-800 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            快捷编排
+          </button>
+          <button
+            type="button"
+            onClick={() => setCreativeMode('autonomous')}
+            title="允许 Codex/AGY 直接调用原生生图工具并写入 output/ 产物目录，再挂载回画布"
+            className={`rounded px-2 py-0.5 font-medium transition ${
+              creativeMode === 'autonomous'
+                ? 'bg-violet-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            自由发挥
           </button>
         </div>
       </div>
@@ -566,9 +684,41 @@ export function StudioAiPanel({
                   </div>
                 ) : null}
 
+                {msg.createdFiles && msg.createdFiles.length > 0 ? (
+                  <div className="mt-2 space-y-1.5 border-t border-slate-200/70 pt-2">
+                    <div className="flex items-center justify-between text-[10px] font-medium text-slate-500">
+                      <span>已写入 output/{outputFolder || ''}（{msg.createdFiles.length} 个文件）</span>
+                      {onOpenOutputFolder ? (
+                        <button
+                          type="button"
+                          onClick={onOpenOutputFolder}
+                          className="text-emerald-700 hover:underline"
+                        >
+                          打开目录
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      {msg.createdFiles
+                        .filter((f) => f.mimeType.startsWith('image/'))
+                        .slice(0, 6)
+                        .map((f) => (
+                          <img
+                            key={f.url}
+                            src={f.url}
+                            alt={f.name}
+                            title={f.name}
+                            className="h-14 w-full rounded border border-slate-200 object-cover"
+                          />
+                        ))}
+                    </div>
+                  </div>
+                ) : null}
+
                 {typeof msg.durationSec === 'number' ? (
                   <div className="mt-1.5 text-[10px] text-slate-400 tabular-nums">
-                    耗时 {msg.durationSec.toFixed(1)}s · 0 积分
+                    {msg.engine === 'codex' ? 'Codex' : 'AGY'}
+                    {msg.creativeMode === 'autonomous' ? ' · 自由发挥' : ''} · 耗时 {msg.durationSec.toFixed(1)}s · 0 积分
                   </div>
                 ) : null}
               </div>

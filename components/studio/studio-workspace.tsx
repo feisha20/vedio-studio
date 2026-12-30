@@ -94,6 +94,7 @@ import {
 import { StudioTopbar } from '@/components/studio/studio-topbar';
 import { useRouter } from '@/i18n/navigation';
 import type { AgyModelInfo } from '@/lib/agy/types';
+import type { CodexModelInfo } from '@/lib/codex/types';
 import { exportCanvasToJson, importCanvasFromJsonFile } from '@/lib/canvas-json';
 import type { GflowCharacter } from '@/lib/gflow/types';
 import {
@@ -247,8 +248,16 @@ function StudioWorkspaceInner({
     'gemini-4-hydrogen-medium'
   );
   const [agyLoading, setAgyLoading] = useState(false);
+  const [codexModels, setCodexModels] = useState<CodexModelInfo[]>([]);
+  const [codexDefaultModel, setCodexDefaultModel] = useState('gpt-6.2-sol');
   const [videoEngine, setVideoEngine] = useState<'gflow' | 'comfyui'>('gflow');
   const videoEngineRef = useRef<'gflow' | 'comfyui'>('gflow');
+  const [runtimeMode, setRuntimeMode] = useState<'flow' | 'hybrid-comfyui' | 'local-cli'>('flow');
+  const [localCliProvider, setLocalCliProvider] = useState<'codex' | 'agy'>('codex');
+  const [localImageProvider, setLocalImageProvider] = useState<'codex' | 'agy'>('codex');
+  const [outputFolder, setOutputFolder] = useState<string | null>(
+    initialCanvas.outputFolder || null
+  );
   const [comfyMonitorReconnectKey, setComfyMonitorReconnectKey] = useState(0);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [showMinimap, setShowMinimap] = useState(false);
@@ -359,16 +368,43 @@ function StudioWorkspaceInner({
     videoEngineRef.current = videoEngine;
   }, [videoEngine]);
 
+  const fetchCodexModels = useCallback(async () => {
+    try {
+      const res = await fetch('/api/codex/models', { cache: 'no-store' });
+      const json = await res.json();
+      if (json.code === 0 && Array.isArray(json.data?.models)) {
+        setCodexModels(json.data.models as CodexModelInfo[]);
+        if (typeof json.data.defaultModel === 'string' && json.data.defaultModel) {
+          setCodexDefaultModel(json.data.defaultModel);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const fetchVideoEngine = useCallback(async () => {
     try {
       const res = await fetch('/api/provider-settings', { cache: 'no-store' });
       const json = await res.json();
-      if (json?.ok && json.settings?.videoEngine === 'comfyui') {
-        videoEngineRef.current = 'comfyui';
-        setVideoEngine('comfyui');
-      } else {
-        videoEngineRef.current = 'gflow';
-        setVideoEngine('gflow');
+      const s = json?.settings;
+      if (json?.ok && s) {
+        const nextMode: 'flow' | 'hybrid-comfyui' | 'local-cli' =
+          s.runtimeMode === 'local-cli' || s.runtimeMode === 'hybrid-comfyui' || s.runtimeMode === 'flow'
+            ? s.runtimeMode
+            : s.videoEngine === 'comfyui'
+              ? 'hybrid-comfyui'
+              : 'flow';
+        setRuntimeMode(nextMode);
+        if (s.localCliProvider === 'codex' || s.localCliProvider === 'agy') {
+          setLocalCliProvider(s.localCliProvider);
+        }
+        if (s.localImageProvider === 'codex' || s.localImageProvider === 'agy') {
+          setLocalImageProvider(s.localImageProvider);
+        }
+        const nextEngine = nextMode === 'flow' ? 'gflow' : 'comfyui';
+        videoEngineRef.current = nextEngine;
+        setVideoEngine(nextEngine);
       }
     } catch {
       // keep current state
@@ -376,14 +412,18 @@ function StudioWorkspaceInner({
   }, []);
 
   useEffect(() => {
-    const localEngine = readProviderSettingsFromLocalStorage().videoEngine;
-    if (localEngine === 'comfyui') {
+    const localSettings = readProviderSettingsFromLocalStorage();
+    setRuntimeMode(localSettings.runtimeMode);
+    setLocalCliProvider(localSettings.localCliProvider);
+    setLocalImageProvider(localSettings.localImageProvider);
+    if (localSettings.videoEngine === 'comfyui') {
       videoEngineRef.current = 'comfyui';
       setVideoEngine('comfyui');
     }
     void fetchAgyModels(false);
+    void fetchCodexModels();
     void fetchVideoEngine();
-  }, [fetchAgyModels, fetchVideoEngine]);
+  }, [fetchAgyModels, fetchCodexModels, fetchVideoEngine]);
 
   const pushHistory = useCallback(() => {
     const snap: HistorySnapshot = {
@@ -709,8 +749,9 @@ function StudioWorkspaceInner({
     () =>
       computePipelineExecutionPlan(toSerializableGraph(rawNodes, rawEdges), {
         mode: 'pending',
+        runtimeMode,
       }),
-    [rawEdges, rawNodes]
+    [rawEdges, rawNodes, runtimeMode]
   );
 
   const hasComfyVideoNode = useMemo(
@@ -1397,6 +1438,7 @@ function StudioWorkspaceInner({
       const plan = computePipelineExecutionPlan(graph, {
         mode,
         startNodeId: startNodeId || null,
+        runtimeMode,
       });
       if (plan.hasCycle) {
         toast.error('画布存在循环连线，请先解除环路再顺跑');
@@ -1453,6 +1495,8 @@ function StudioWorkspaceInner({
         flowProjectId,
         existingCharacters: characters,
         defaultVideoEngine: videoEngine,
+        runtimeMode,
+        localImageProvider,
       });
 
       const didMutate =
@@ -1983,7 +2027,7 @@ function StudioWorkspaceInner({
         .slice(2, 5)}`;
       const baseData = createDefaultCanvasNodeData(type, 'zh');
       const nodeData =
-        type === 'video' && videoEngine === 'comfyui'
+        type === 'video' && (runtimeMode === 'local-cli' || videoEngine === 'comfyui')
           ? normalizeCanvasNodeData(type, {
               ...baseData,
               title: '视频 · MiniMax H3',
@@ -1997,7 +2041,27 @@ function StudioWorkspaceInner({
                 duration: '8',
               }),
             })
-          : baseData;
+          : type === 'image' && runtimeMode === 'local-cli'
+            ? normalizeCanvasNodeData(type, {
+                ...baseData,
+                title:
+                  localImageProvider === 'agy' ? '关键帧 · AGY 生图' : '关键帧 · Codex 生图',
+                subtitle:
+                  localImageProvider === 'agy'
+                    ? 'Antigravity CLI · Nano Banana'
+                    : 'Codex CLI · image_gen',
+                model: localImageProvider === 'agy' ? 'agy-image' : 'codex-image',
+                costCredits: 0,
+              })
+            : type === 'audio' && runtimeMode === 'local-cli'
+              ? normalizeCanvasNodeData(type, {
+                  ...baseData,
+                  title: '旁白配音（本地 Edge TTS）',
+                  subtitle: '本地配音（免 Flow）',
+                  model: 'local-edge-tts',
+                  costCredits: 0,
+                })
+              : baseData;
       const newNode: SerializedCanvasNode = {
         id: newId,
         type,
@@ -2012,8 +2076,83 @@ function StudioWorkspaceInner({
       setInspectorOpen(true);
       scheduleSave();
     },
-    [pushHistory, scheduleSave, screenToFlowPosition, videoEngine]
+    [localImageProvider, pushHistory, runtimeMode, scheduleSave, screenToFlowPosition, videoEngine]
   );
+
+  const handleOpenOutputFolder = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/canvas/${initialCanvas.id}/open-output`, {
+        method: 'POST',
+      });
+      const json = await res.json();
+      if (json.code === 0 && json.data?.folderName) {
+        setOutputFolder(json.data.folderName);
+        toast.success(`已打开产物目录：output/${json.data.folderName}`);
+      } else {
+        throw new Error(json.message || '打开目录失败');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : '打开产物目录失败');
+    }
+  }, [initialCanvas.id]);
+
+  const handleApplyLocalCliToCanvas = useCallback(() => {
+    const targetImgModel = localImageProvider === 'agy' ? 'agy-image' : 'codex-image';
+    let changed = 0;
+    pushHistory();
+    setRawNodes((prev) =>
+      prev.map((node) => {
+        const d = normalizeCanvasNodeData(node.type, node.data);
+        if (d.nodeType === 'image' && d.inputMode !== 'upload' && d.model !== targetImgModel) {
+          changed += 1;
+          return {
+            ...node,
+            data: normalizeCanvasNodeData('image', {
+              ...(node.data || {}),
+              model: targetImgModel,
+              costCredits: 0,
+            }),
+          };
+        }
+        if (
+          d.nodeType === 'video' &&
+          d.inputMode !== 'upload' &&
+          d.model !== 'gflow-video-assemble' &&
+          d.referenceMode !== 'video_assemble' &&
+          d.model !== 'comfyui-video'
+        ) {
+          changed += 1;
+          return {
+            ...node,
+            data: normalizeCanvasNodeData('video', {
+              ...(node.data || {}),
+              model: 'comfyui-video',
+              maxCredits: 0,
+              title: syncVideoTextForEngine(d.title, 'comfyui'),
+            }),
+          };
+        }
+        if (d.nodeType === 'audio' && d.inputMode !== 'upload' && d.model !== 'local-edge-tts') {
+          changed += 1;
+          return {
+            ...node,
+            data: normalizeCanvasNodeData('audio', {
+              ...(node.data || {}),
+              model: 'local-edge-tts',
+              costCredits: 0,
+            }),
+          };
+        }
+        return node;
+      })
+    );
+    if (changed > 0) {
+      scheduleSave();
+      toast.success(`已将 ${changed} 个节点切换为纯本地 CLI + MiniMax H3`);
+    } else {
+      toast.info('当前画布所有节点已是纯本地配置');
+    }
+  }, [localImageProvider, pushHistory, scheduleSave]);
 
   const handleSwitchCanvasVideoEngine = useCallback(
     (target: 'gflow' | 'comfyui') => {
@@ -2619,8 +2758,19 @@ function StudioWorkspaceInner({
         aiPanelOpen={aiPanelOpen}
         onToggleAiPanel={() => setAiPanelOpen((v) => !v)}
         videoEngine={videoEngine}
+        runtimeMode={runtimeMode}
+        localCliProvider={localCliProvider}
+        localImageProvider={localImageProvider}
+        outputFolder={outputFolder}
+        onOpenOutputFolder={() => void handleOpenOutputFolder()}
+        onApplyLocalCliToCanvas={handleApplyLocalCliToCanvas}
         onSwitchCanvasVideoEngine={handleSwitchCanvasVideoEngine}
         onSettingsSaved={(saved) => {
+          if (saved) {
+            setRuntimeMode(saved.runtimeMode);
+            setLocalCliProvider(saved.localCliProvider);
+            setLocalImageProvider(saved.localImageProvider);
+          }
           if (
             saved?.videoEngine &&
             saved.videoEngine !== videoEngineRef.current
@@ -2630,6 +2780,7 @@ function StudioWorkspaceInner({
             handleSwitchCanvasVideoEngine(saved.videoEngine);
           }
           void fetchAgyModels(true);
+          void fetchCodexModels();
           void fetchVideoEngine();
           setComfyMonitorReconnectKey((k) => k + 1);
         }}
@@ -2696,6 +2847,12 @@ function StudioWorkspaceInner({
           characters={characters}
           agyModels={agyModels}
           agyDefaultModel={agyDefaultModel}
+          codexModels={codexModels}
+          codexDefaultModel={codexDefaultModel}
+          runtimeMode={runtimeMode}
+          localCliProvider={localCliProvider}
+          outputFolder={outputFolder}
+          onOpenOutputFolder={() => void handleOpenOutputFolder()}
           pendingCount={pendingPipelinePlan.totalRunnable}
           queuedPrompt={aiQueuedPrompt}
           getCurrentGraph={() =>
@@ -2924,6 +3081,7 @@ function StudioWorkspaceInner({
             nodeCounts={nodeCounts}
             flowProjectId={flowProjectId}
             flowProjectTitle={flowProjectTitle}
+            runtimeMode={runtimeMode}
             onRefreshCharacters={(syncThumbnails) =>
               setCharRefreshReq((r) => ({
                 seq: r.seq + 1,

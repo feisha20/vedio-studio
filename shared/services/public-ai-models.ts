@@ -27,6 +27,8 @@ interface PublicModelDefinition {
 }
 
 const PUBLIC_MODEL_LABELS: Record<string, string> = {
+  'codex-image': 'Codex CLI · 原生生图（image_gen）',
+  'agy-image': 'Antigravity CLI · 原生生图（Nano Banana）',
   'gflow-nano-banana-3': 'Google Flow · Nano Banana 3',
   'gflow-nano-banana-2': 'Google Flow · Nano Banana 2.1',
   'gflow-nano-banana-2-lite': 'Google Flow · Nano Banana 2 Lite',
@@ -34,8 +36,9 @@ const PUBLIC_MODEL_LABELS: Record<string, string> = {
   'gflow-omni-1.2': 'Google Flow · Omni 1.2（风格重绘）',
   'gflow-veo-3.1-lite': 'Google Flow · Veo 3.1 Lite',
   'gflow-veo-3.1-lite-lp': 'Google Flow · Veo 3.1 Lite LP',
-  'gflow-video-assemble': 'Google Flow · 本地无积分拼接（FFmpeg）',
+  'gflow-video-assemble': '本地无积分拼接（FFmpeg）',
   'comfyui-video': 'ComfyUI · 本地隧道视频（MiniMax H3）',
+  'local-edge-tts': '本地 Edge TTS 配音（免 Flow）',
   'gflow-edge-tts': 'Google Flow · Edge TTS 配音（免费）',
   'gflow-gemini-tts': 'Google Flow · Gemini TTS 配音',
   'suno-sound-v5': 'Suno Sound V5',
@@ -106,6 +109,20 @@ type ResolvePublicModelRouteResult =
     };
 
 const PUBLIC_MODEL_REGISTRY: Record<string, PublicModelDefinition> = {
+  'codex-image': {
+    mediaType: AIMediaType.IMAGE,
+    scenes: {
+      'text-to-image': { provider: 'codex', model: 'codex-image' },
+      'image-to-image': { provider: 'codex', model: 'codex-image' },
+    },
+  },
+  'agy-image': {
+    mediaType: AIMediaType.IMAGE,
+    scenes: {
+      'text-to-image': { provider: 'agy', model: 'agy-image' },
+      'image-to-image': { provider: 'agy', model: 'agy-image' },
+    },
+  },
   'gflow-nano-banana-3': {
     mediaType: AIMediaType.IMAGE,
     scenes: {
@@ -169,6 +186,12 @@ const PUBLIC_MODEL_REGISTRY: Record<string, PublicModelDefinition> = {
       'text-to-video': { provider: 'comfyui', model: 'comfyui-video' },
       'image-to-video': { provider: 'comfyui', model: 'comfyui-video' },
       'video-to-video': { provider: 'comfyui', model: 'comfyui-video' },
+    },
+  },
+  'local-edge-tts': {
+    mediaType: AIMediaType.AUDIO,
+    scenes: {
+      'text-to-audio': { provider: 'local', model: 'edge' },
     },
   },
   'gflow-edge-tts': {

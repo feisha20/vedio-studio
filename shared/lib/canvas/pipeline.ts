@@ -175,10 +175,13 @@ export function computePipelineExecutionPlan(
     mode?: PipelineRunMode;
     startNodeId?: string | null;
     defaultVideoMaxCredits?: number;
+    runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
   }
 ): PipelineExecutionPlan {
   const mode: PipelineRunMode = options?.mode || 'pending';
   const startNodeId = options?.startNodeId?.trim() || null;
+  const runtimeMode = options?.runtimeMode;
+  const isLocalCliMode = runtimeMode === 'local-cli';
   const defaultVideoMaxCredits =
     typeof options?.defaultVideoMaxCredits === 'number' &&
     Number.isFinite(options.defaultVideoMaxCredits)
@@ -302,7 +305,7 @@ export function computePipelineExecutionPlan(
     }
 
     let nodeCredits = 0;
-    if (!skipped && data.nodeType === 'video') {
+    if (!skipped && data.nodeType === 'video' && !isLocalCliMode) {
       const isAssemble =
         data.model === 'gflow-video-assemble' ||
         data.referenceMode === 'video_assemble';
@@ -337,14 +340,30 @@ export function computePipelineExecutionPlan(
       data.nodeType === 'video' &&
       data.model === 'comfyui-video' &&
       data.inputMode !== 'upload';
+    const isLocalCliImage =
+      data.nodeType === 'image' &&
+      (data.model === 'codex-image' ||
+        data.model === 'agy-image' ||
+        isLocalCliMode);
+    const isLocalCharacter =
+      data.nodeType === 'character' && isLocalCliMode;
     const executionLane: PipelineExecutionLane =
-      data.nodeType === 'text' || data.nodeType === 'audio' || isAssembleVideo
+      data.nodeType === 'text' ||
+      data.nodeType === 'audio' ||
+      isAssembleVideo ||
+      isLocalCliImage ||
+      isLocalCharacter
         ? 'local'
         : isComfyVideo
           ? 'comfyui'
-          : 'flow';
+          : isLocalCliMode && data.nodeType === 'video'
+            ? 'comfyui'
+            : 'flow';
     const isFlowImage =
-      !skipped && data.nodeType === 'image' && data.inputMode !== 'upload';
+      !skipped &&
+      data.nodeType === 'image' &&
+      data.inputMode !== 'upload' &&
+      !isLocalCliImage;
     const aspectRatio =
       data.nodeType === 'image' || data.nodeType === 'video'
         ? data.aspectRatio || '16:9'

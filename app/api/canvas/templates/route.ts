@@ -1,4 +1,5 @@
 import {
+  buildCanvasTemplateGraph,
   getCanvasTemplateById,
   getCanvasTemplateSummaryById,
   listCanvasTemplateSummaries,
@@ -13,8 +14,14 @@ export const runtime = 'nodejs';
 export async function GET() {
   const settings = await readProviderSettingsFromCookie();
   return respData({
-    templates: listCanvasTemplateSummaries(settings.videoEngine),
+    templates: listCanvasTemplateSummaries(
+      settings.videoEngine,
+      settings.runtimeMode,
+      settings.localImageProvider
+    ),
     videoEngine: settings.videoEngine,
+    runtimeMode: settings.runtimeMode,
+    localImageProvider: settings.localImageProvider,
   });
 }
 
@@ -35,13 +42,21 @@ export async function POST(request: Request) {
     const settings = await readProviderSettingsFromCookie();
     const summary = getCanvasTemplateSummaryById(
       templateId,
-      settings.videoEngine
+      settings.videoEngine,
+      settings.runtimeMode,
+      settings.localImageProvider
+    );
+    const graph = buildCanvasTemplateGraph(
+      templateId,
+      settings.videoEngine,
+      settings.runtimeMode,
+      settings.localImageProvider
     );
 
     const canvas = await createLocalCanvasDocument(
       body.title?.trim() || summary?.nameZh || template.nameZh,
       {
-        graph: template.buildGraph(settings.videoEngine),
+        graph: graph || template.buildGraph(settings.videoEngine),
         flowProjectId: body.flowProjectId || null,
         flowProjectTitle: body.flowProjectTitle || null,
       }

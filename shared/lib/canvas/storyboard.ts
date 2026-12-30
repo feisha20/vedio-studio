@@ -50,6 +50,8 @@ export interface StoryboardPlan {
   aspectRatio: '16:9' | '9:16';
   imageResolution?: '1K' | '2K';
   videoResolution?: '360p' | '720p' | '1080p';
+  imageModel?: string;
+  audioModel?: string;
   videoModel: string;
   voice: string;
   characters: StoryboardCharacterSpec[];
@@ -220,6 +222,8 @@ export function parseStoryboardPlanJson(
   rawText: string,
   defaults: {
     aspectRatio?: '16:9' | '9:16';
+    imageModel?: string;
+    audioModel?: string;
     videoModel?: string;
     voice?: string;
     existingCharacters?: Array<{ entityId?: string | null; displayName: string }>;
@@ -337,6 +341,8 @@ export function parseStoryboardPlanJson(
     aspectRatio: defaults.aspectRatio === '9:16' ? '9:16' : '16:9',
     ...(imageResolution ? { imageResolution } : {}),
     ...(videoResolution ? { videoResolution } : {}),
+    ...(defaults.imageModel ? { imageModel: defaults.imageModel } : {}),
+    ...(defaults.audioModel ? { audioModel: defaults.audioModel } : {}),
     videoModel: defaults.videoModel || 'gflow-omni-1.2-flash',
     voice: defaults.voice || 'zh-CN-YunjianNeural',
     characters,
@@ -361,11 +367,23 @@ export function buildStoryboardCanvasSubgraph(
     existingCharacters?: GflowCharacter[];
     includeCharacters?: boolean;
     includeVoiceover?: boolean;
+    runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+    localImageProvider?: 'codex' | 'agy';
     directorSpec?: Partial<CanvasDirectorSpec>;
     idPrefix?: string;
   } = {}
 ): StoryboardSubgraphResult {
   const prefix = options.idPrefix || `sb-${Date.now().toString(36)}`;
+  const isLocalCli = options.runtimeMode === 'local-cli';
+  const effectiveImageModel =
+    plan.imageModel ||
+    (isLocalCli
+      ? options.localImageProvider === 'agy'
+        ? 'agy-image'
+        : 'codex-image'
+      : 'gflow-nano-banana-3');
+  const effectiveAudioModel =
+    plan.audioModel || (isLocalCli ? 'local-edge-tts' : 'gflow-edge-tts');
   const anchorX = Math.round(options.anchorX ?? 60);
   const anchorY = Math.round(options.anchorY ?? 60);
   const includeCharacters = options.includeCharacters !== false;
@@ -585,7 +603,7 @@ export function buildStoryboardCanvasSubgraph(
       data: {
         ...imgDefaults,
         title: `分镜${shot.index} 关键帧：${shot.title}`,
-        model: 'gflow-nano-banana-3',
+        model: effectiveImageModel,
         aspectRatio: effectiveAspect,
         resolution: effectiveImageRes,
         prompt: shot.imagePrompt,
@@ -675,8 +693,8 @@ export function buildStoryboardCanvasSubgraph(
       position: { x: vidX, y: anchorY + shotCount * ROW_GAP },
       data: {
         ...audioDefaults,
-        title: '旁白配音（Edge TTS 免费）',
-        model: 'gflow-edge-tts',
+        title: isLocalCli ? '旁白配音（本地 Edge TTS）' : '旁白配音（Edge TTS 免费）',
+        model: effectiveAudioModel,
         voice: plan.voice || 'zh-CN-YunjianNeural',
         speechRate: '+5%',
         prompt: plan.voiceoverText.trim(),

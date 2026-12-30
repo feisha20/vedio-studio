@@ -47,6 +47,14 @@ const GFLOW_IMAGE_MODELS = [
   'gflow-nano-banana-2',
   'gflow-nano-banana-2-lite',
 ] as const;
+const LOCAL_CLI_IMAGE_MODELS = ['codex-image', 'agy-image'] as const;
+const LOCAL_CLI_IMAGE_ASPECT_RATIO_OPTIONS = [
+  '16:9',
+  '9:16',
+  '1:1',
+  '4:3',
+  '3:4',
+] as const;
 const GFLOW_OMNI_FLASH_MODEL = 'gflow-omni-1.2-flash';
 const GFLOW_OMNI_MODEL = 'gflow-omni-1.2';
 const GFLOW_VEO_LITE_MODELS = [
@@ -242,11 +250,21 @@ export function isGflowImageModel(model: string): boolean {
   );
 }
 
+export function isLocalCliImageModel(model: string): boolean {
+  return LOCAL_CLI_IMAGE_MODELS.includes(
+    model as (typeof LOCAL_CLI_IMAGE_MODELS)[number]
+  );
+}
+
 export function isNanoBananaProCanvasImageModel(model: string): boolean {
   return model === 'nano-banana-pro';
 }
 
 export function getCanvasImageAspectRatioOptions(model: string): string[] {
+  if (isLocalCliImageModel(model)) {
+    return [...LOCAL_CLI_IMAGE_ASPECT_RATIO_OPTIONS];
+  }
+
   if (isGflowImageModel(model)) {
     return [...NANO_BANANA_2_IMAGE_ASPECT_RATIO_OPTIONS];
   }
@@ -279,6 +297,17 @@ export function normalizeCanvasImageSettingsForModel({
   aspectRatio: string;
 } {
   const nextResolution = normalizeValue(resolution, ['1K', '2K', '4K'], '1K');
+
+  if (isLocalCliImageModel(model)) {
+    return {
+      resolution: normalizeValue(resolution, ['1K', '2K'], '1K'),
+      aspectRatio: normalizeValue(
+        aspectRatio,
+        LOCAL_CLI_IMAGE_ASPECT_RATIO_OPTIONS,
+        '16:9'
+      ),
+    };
+  }
 
   if (isMidjourneyCanvasImageModel(model)) {
     return {
@@ -605,6 +634,38 @@ export function getDefaultVideoModelForEngine(
   engine?: 'gflow' | 'comfyui' | null
 ): string {
   return engine === 'comfyui' ? COMFYUI_VIDEO_MODEL : GFLOW_OMNI_FLASH_MODEL;
+}
+
+export function getDefaultImageModelForMode(
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli' | null,
+  localImageProvider?: 'codex' | 'agy' | null
+): string {
+  if (runtimeMode === 'local-cli') {
+    return localImageProvider === 'agy' ? 'agy-image' : 'codex-image';
+  }
+  return 'gflow-nano-banana-3';
+}
+
+export function getDefaultAudioModelForMode(
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli' | null
+): string {
+  return runtimeMode === 'local-cli' ? 'local-edge-tts' : 'gflow-edge-tts';
+}
+
+export function syncImageTextForMode(
+  text: string,
+  runtimeMode: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
+): string {
+  if (!text) return text;
+  if (runtimeMode === 'local-cli') {
+    const label = localImageProvider === 'agy' ? 'AGY 生图' : 'Codex 生图';
+    return text
+      .replace(/Google\s*Flow\s*[·・]?\s*Nano\s*Banana\s*3(?:\.0)?/gi, label)
+      .replace(/Nano\s*Banana\s*(?:3|2(?:\.1)?(?:\s*Lite)?)/gi, label)
+      .replace(/Codex\s*生图|AGY\s*生图/gi, label);
+  }
+  return text.replace(/Codex\s*生图|AGY\s*生图/gi, 'Nano Banana 3');
 }
 
 export function syncVideoTextForEngine(

@@ -9,6 +9,7 @@ import {
   createDefaultCanvasNodeData,
   normalizeCanvasNodeData,
   type CanvasNodeData,
+  type CanvasNodeMedia,
   type CanvasNodeType,
   type CanvasVideoReferenceMode,
   type SerializedCanvasEdge,
@@ -39,6 +40,14 @@ export interface CanvasAgentNodePatch {
   entityId?: string | null;
   bodyPrompt?: string;
   personality?: string;
+  imagePath?: string;
+  avatarPath?: string;
+  videoPath?: string;
+  audioPath?: string;
+  image?: CanvasNodeMedia;
+  avatar?: CanvasNodeMedia;
+  video?: CanvasNodeMedia;
+  audio?: CanvasNodeMedia;
 }
 
 export type CanvasAgentAction =
@@ -305,14 +314,44 @@ export function buildCanvasAgentPrompt({
   history = [],
   canvasContext,
   defaultVideoEngine = 'gflow',
+  runtimeMode,
+  localImageProvider = 'codex',
+  creativeMode = 'fast',
+  outputDirAbs,
 }: {
   message: string;
   history?: CanvasAgentHistoryMessage[];
   canvasContext: string;
   defaultVideoEngine?: 'gflow' | 'comfyui';
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+  localImageProvider?: 'codex' | 'agy';
+  creativeMode?: 'fast' | 'autonomous';
+  outputDirAbs?: string;
 }): string {
+  const isLocalCli = runtimeMode === 'local-cli';
   const defaultVideoModel =
-    defaultVideoEngine === 'comfyui' ? 'comfyui-video' : 'gflow-omni-1.2-flash';
+    isLocalCli || defaultVideoEngine === 'comfyui'
+      ? 'comfyui-video'
+      : 'gflow-omni-1.2-flash';
+  const defaultImageModel = isLocalCli
+    ? localImageProvider === 'agy'
+      ? 'agy-image'
+      : 'codex-image'
+    : 'gflow-nano-banana-3';
+  const defaultAudioModel = isLocalCli ? 'local-edge-tts' : 'gflow-edge-tts';
+  const autonomousHint =
+    creativeMode === 'autonomous' && outputDirAbs
+      ? `
+【自由发挥 · 自主创作模式已开启】
+- 你可以像真正的全能视频导演一样自由发挥创意、设计角色、撰写分镜、并直接动手调用本地工具完成创作！
+- 产物专属目录：\`${outputDirAbs}\`（已建好 \`characters/\`、\`images/\`、\`videos/\`、\`audio/\`、\`final/\`、\`agent/\` 子目录）。
+- 若用户要求你“直接把图/角色画出来”或“自由创作并出图”：
+  - 使用 Codex CLI 时，直接调用内置 \`image_gen\` 工具生成真实位图并复制到 \`${outputDirAbs}/images/\` 或 \`${outputDirAbs}/characters/\`；
+  - 使用 Antigravity CLI 时，直接调用内置 \`image-generator\` 子代理（Nano Banana）生成真实位图并复制到上述目录；
+  - 严禁用 SVG/HTML/Canvas 手绘占位图，也不要调用 Google Flow MCP（\`flow_*\`）。
+- 若你生成了图片/角色定妆照/音频/视频文件，可在对应 \`add_node\` 或 \`update_node\` 动作里直接填入绝对路径字段 \`imagePath\`、\`avatarPath\`、\`audioPath\` 或 \`videoPath\`，系统会自动把产物挂载到画布节点上！
+- 任何创作脚本/设定文档也可同步保存到 \`${outputDirAbs}/agent/\`。`
+      : '';
   const recentHistory = history
     .slice(-8)
     .map((m) => `${m.role === 'user' ? '用户' : 'AI导演'}: ${truncate(m.content, 300)}`)
@@ -388,8 +427,9 @@ export function buildCanvasAgentPrompt({
 { "type": "run_pipeline", "mode": "pending|all|downstream", "startNodeId": "可选节点ID" }
 
 【重要规则】
-- 可选模型：图片 gflow-nano-banana-3；视频 gflow-omni-1.2-flash / gflow-veo-3.1-lite / comfyui-video（本地隧道 ComfyUI / MiniMax H3）/ gflow-video-assemble；音频 gflow-edge-tts；文本 gemini-4-hydrogen-medium。
-- 当前工作台默认视频引擎：${defaultVideoEngine === 'comfyui' ? 'ComfyUI 本地隧道（MiniMax H3，新拆镜或新增视频节点的 model 必须填写 "comfyui-video"，maxCredits 填 0，标题中不要出现 Omni 1.2 Flash，可标注 MiniMax H3）' : 'Google Flow（新拆镜 videoModel 默认填写 "gflow-omni-1.2-flash"）'}。
+- 可选模型：图片 ${isLocalCli ? 'codex-image（Codex 原生生图）/ agy-image（Antigravity 原生生图）' : 'gflow-nano-banana-3 / codex-image / agy-image'}；视频 ${isLocalCli ? 'comfyui-video（本地隧道 ComfyUI / MiniMax H3）/ gflow-video-assemble（本地 FFmpeg 拼接）' : 'gflow-omni-1.2-flash / gflow-veo-3.1-lite / comfyui-video（本地隧道 ComfyUI / MiniMax H3）/ gflow-video-assemble'}；音频 ${defaultAudioModel}；文本 ${isLocalCli ? '本地 CLI' : 'gemini-4-hydrogen-medium'}。
+- 默认生图模型：${defaultImageModel}；默认配音模型：${defaultAudioModel}；默认视频引擎：${isLocalCli ? '纯本地模式（不依赖 Google Flow！所有视频使用 "comfyui-video" / MiniMax H3，maxCredits 填 0，绝不要求绑定 Flow 项目）' : defaultVideoEngine === 'comfyui' ? 'ComfyUI 本地隧道（MiniMax H3，新拆镜或新增视频节点的 model 必须填写 "comfyui-video"，maxCredits 填 0，标题中不要出现 Omni 1.2 Flash，可标注 MiniMax H3）' : 'Google Flow（新拆镜 videoModel 默认填写 "gflow-omni-1.2-flash"）'}。
+${autonomousHint}
 - 已有 Flow 角色（见 existingFlowCharacters）若剧情用到，请直接复用完全一致的 name（不加 @）。
 - 所有生成内容（标题、视觉风格、角色 facePrompt、图片/视频提示词、旁白、回复）必须全部使用【简体中文】，不要输出英文提示词。
 - 创建角色时，facePrompt 必须强调「纯白干净无杂物背景、棚拍均匀布光、人物居中、无风景与多余元素」，避免复杂背景影响人物一致性。
@@ -475,6 +515,10 @@ function normalizeNodePatch(raw: Record<string, unknown>): CanvasAgentNodePatch 
     'characterName',
     'bodyPrompt',
     'personality',
+    'imagePath',
+    'avatarPath',
+    'videoPath',
+    'audioPath',
   ] as const) {
     if (typeof raw[key] === 'string') {
       patch[key] = raw[key] as string;
@@ -509,6 +553,9 @@ export function parseCanvasAgentResponse(
   ctx: {
     existingCharacters?: Array<{ entityId?: string | null; displayName: string }>;
     defaultVideoModel?: string;
+    defaultImageModel?: string;
+    defaultAudioModel?: string;
+    runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
     userMessage?: string;
   } = {}
 ): CanvasAgentResponse {
@@ -525,9 +572,12 @@ export function parseCanvasAgentResponse(
       ? obj.reply.trim()
       : '已为你更新画布。';
 
+  const isLocalCli = ctx.runtimeMode === 'local-cli';
   const preferComfy =
-    ctx.defaultVideoModel === 'comfyui-video' &&
+    (isLocalCli || ctx.defaultVideoModel === 'comfyui-video') &&
     !/\b(omni|veo|google\s*flow)\b/i.test(ctx.userMessage || '');
+  const preferLocalImg = isLocalCli && Boolean(ctx.defaultImageModel);
+  const preferLocalAudio = isLocalCli && Boolean(ctx.defaultAudioModel);
 
   const rawActions = Array.isArray(obj.actions) ? obj.actions : [];
   const actions: CanvasAgentAction[] = [];
@@ -547,6 +597,8 @@ export function parseCanvasAgentResponse(
             : ctx.defaultVideoModel || 'gflow-omni-1.2-flash';
         const plan = parseStoryboardPlanJson(JSON.stringify(planRec), {
           aspectRatio: planRec.aspectRatio === '9:16' ? '9:16' : '16:9',
+          imageModel: preferLocalImg ? ctx.defaultImageModel : undefined,
+          audioModel: preferLocalAudio ? ctx.defaultAudioModel : undefined,
           videoModel: chosenVideoModel,
           voice:
             typeof planRec.voice === 'string'
@@ -754,6 +806,39 @@ function applyPatchToNodeData(
     if (patch.bodyPrompt !== undefined) next.bodyPrompt = patch.bodyPrompt;
     if (patch.personality !== undefined) next.personality = patch.personality;
     if (patch.voice !== undefined) next.voice = patch.voice;
+    if (patch.avatar) {
+      next.avatar = patch.avatar;
+      next.characterMode = 'existing';
+      next.status = 'success';
+      next.errorMessage = null;
+      next.costCredits = 0;
+      next.lastCompletedAt = new Date().toISOString();
+    }
+  }
+  if (nodeType === 'image' && patch.image) {
+    next.image = patch.image;
+    next.imageOutputs = [patch.image];
+    next.selectedImageIndex = 0;
+    next.status = 'success';
+    next.errorMessage = null;
+    next.costCredits = 0;
+    next.lastCompletedAt = new Date().toISOString();
+  }
+  if (nodeType === 'video' && patch.video) {
+    next.video = patch.video;
+    next.videoHistory = [patch.video];
+    next.selectedVideoIndex = 0;
+    next.status = 'success';
+    next.errorMessage = null;
+    next.costCredits = 0;
+    next.lastCompletedAt = new Date().toISOString();
+  }
+  if (nodeType === 'audio' && patch.audio) {
+    next.audio = patch.audio;
+    next.status = 'success';
+    next.errorMessage = null;
+    next.costCredits = 0;
+    next.lastCompletedAt = new Date().toISOString();
   }
 
   return normalizeCanvasNodeData(nodeType, next);
@@ -767,6 +852,8 @@ export function applyCanvasAgentActions(
     flowProjectId?: string | null;
     existingCharacters?: GflowCharacter[];
     defaultVideoEngine?: 'gflow' | 'comfyui';
+    runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+    localImageProvider?: 'codex' | 'agy';
   } = {}
 ): CanvasAgentApplyResult {
   let nodes = structuredClone(graph.nodes || []);
@@ -831,6 +918,8 @@ export function applyCanvasAgentActions(
         existingCharacters: ctx.existingCharacters,
         includeCharacters: action.includeCharacters,
         includeVoiceover: action.includeVoiceover,
+        runtimeMode: ctx.runtimeMode,
+        localImageProvider: ctx.localImageProvider,
         directorSpec: inheritedDirectorSpec
           ? {
               aspectRatio: inheritedDirectorSpec.aspectRatio,
@@ -892,9 +981,17 @@ export function applyCanvasAgentActions(
       const defaults = createDefaultCanvasNodeData(action.nodeType, 'zh');
       const useComfyDefault =
         action.nodeType === 'video' &&
-        ctx.defaultVideoEngine === 'comfyui' &&
+        (ctx.runtimeMode === 'local-cli' || ctx.defaultVideoEngine === 'comfyui') &&
         action.referenceMode !== 'video_assemble' &&
         action.model !== 'gflow-video-assemble';
+      const useLocalImgDefault =
+        action.nodeType === 'image' &&
+        ctx.runtimeMode === 'local-cli' &&
+        (!action.model || action.model.startsWith('gflow-'));
+      const useLocalAudioDefault =
+        action.nodeType === 'audio' &&
+        ctx.runtimeMode === 'local-cli' &&
+        (!action.model || action.model.startsWith('gflow-'));
       const baseDefaults: Record<string, unknown> = useComfyDefault
         ? {
             ...(defaults as Record<string, unknown>),
@@ -905,7 +1002,24 @@ export function applyCanvasAgentActions(
               ? syncVideoTextForEngine(action.title, 'comfyui')
               : '视频 · MiniMax H3',
           }
-        : (defaults as Record<string, unknown>);
+        : useLocalImgDefault
+          ? {
+              ...(defaults as Record<string, unknown>),
+              model: ctx.localImageProvider === 'agy' ? 'agy-image' : 'codex-image',
+              costCredits: 0,
+              subtitle:
+                ctx.localImageProvider === 'agy'
+                  ? 'Antigravity CLI · Nano Banana'
+                  : 'Codex CLI · image_gen',
+            }
+          : useLocalAudioDefault
+            ? {
+                ...(defaults as Record<string, unknown>),
+                model: 'local-edge-tts',
+                costCredits: 0,
+                subtitle: '本地 Edge TTS（免 Flow）',
+              }
+            : (defaults as Record<string, unknown>);
       const data = applyPatchToNodeData(
         action.nodeType,
         baseDefaults,

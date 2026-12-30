@@ -1,4 +1,8 @@
 import type { SerializedCanvasGraph } from '@/shared/lib/canvas/types';
+import {
+  getDefaultImageModelForMode,
+  syncImageTextForMode,
+} from '@/shared/lib/canvas/model-options';
 
 export interface CanvasWorkflowTemplate {
   id: string;
@@ -7,7 +11,11 @@ export interface CanvasWorkflowTemplate {
   descriptionZh: string;
   descriptionEn: string;
   badge: string;
-  buildGraph: (videoEngine?: 'gflow' | 'comfyui') => SerializedCanvasGraph;
+  buildGraph: (
+    videoEngine?: 'gflow' | 'comfyui',
+    runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+    localImageProvider?: 'codex' | 'agy'
+  ) => SerializedCanvasGraph;
 }
 
 export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
@@ -689,8 +697,43 @@ export const CANVAS_WORKFLOW_TEMPLATES: CanvasWorkflowTemplate[] = [
 
 function getCanvasTemplateSummary(
   tpl: CanvasWorkflowTemplate,
-  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+  videoEngine: 'gflow' | 'comfyui' = 'gflow',
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
 ) {
+  if (runtimeMode === 'local-cli') {
+    const imgLabel = localImageProvider === 'agy' ? 'Antigravity CLI' : 'Codex CLI';
+    if (tpl.id === 't2v-quick') {
+      return {
+        id: tpl.id,
+        nameZh: '快速文生视频（MiniMax H3）',
+        nameEn: 'Quick Text-to-Video (MiniMax H3)',
+        descriptionZh: '纯本地工作流：创意笔记 → 本地隧道 ComfyUI MiniMax H3 直接出片（零 Flow 依赖）。',
+        descriptionEn: 'Local workflow: creative brief → ComfyUI MiniMax H3 clip (zero Flow dependency).',
+        badge: '纯本地',
+      };
+    }
+    if (tpl.id === 'i2v-first-last') {
+      return {
+        id: tpl.id,
+        nameZh: `首尾帧转场短片（${imgLabel} 生图→MiniMax H3）`,
+        nameEn: 'First/Last Frame Transition (Local CLI)',
+        descriptionZh: `纯本地工作流：${imgLabel} 原生生图产出首尾帧 → ComfyUI MiniMax H3 自动首尾帧平滑过渡。`,
+        descriptionEn: `Local flow: ${imgLabel} native stills → ComfyUI MiniMax H3 FL2V transition.`,
+        badge: '纯本地',
+      };
+    }
+    if (tpl.id === 'storyboard-film') {
+      return {
+        id: tpl.id,
+        nameZh: `多镜头分镜成片（${imgLabel} + MiniMax H3）`,
+        nameEn: 'Multi-shot Storyboard (Local CLI + MiniMax H3)',
+        descriptionZh: `零 Flow 全本地管线：${imgLabel} 生图 → MiniMax H3 视频 + 本地 Edge TTS 配音 → 本地 FFmpeg 合成，产物自动存入 output/ 专属目录。`,
+        descriptionEn: `Zero-Flow pipeline: ${imgLabel} images → MiniMax H3 videos + local Edge TTS → FFmpeg final output.`,
+        badge: '纯本地',
+      };
+    }
+  }
   if (videoEngine === 'comfyui') {
     if (tpl.id === 't2v-quick') {
       return {
@@ -733,20 +776,104 @@ function getCanvasTemplateSummary(
   };
 }
 
+function applyLocalCliOverridesToGraph(
+  graph: SerializedCanvasGraph,
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
+): SerializedCanvasGraph {
+  if (runtimeMode !== 'local-cli') return graph;
+  const imgModel = getDefaultImageModelForMode('local-cli', localImageProvider);
+  return {
+    ...graph,
+    nodes: graph.nodes.map((n) => {
+      if (n.type === 'image') {
+        const d = (n.data || {}) as Record<string, unknown>;
+        if (d.inputMode === 'upload') return n;
+        return {
+          ...n,
+          data: {
+            ...d,
+            title: syncImageTextForMode(
+              String(d.title || ''),
+              'local-cli',
+              localImageProvider
+            ),
+            model: imgModel,
+            costCredits: 0,
+          },
+        };
+      }
+      if (n.type === 'audio') {
+        const d = (n.data || {}) as Record<string, unknown>;
+        if (d.inputMode === 'upload') return n;
+        return {
+          ...n,
+          data: {
+            ...d,
+            model: 'local-edge-tts',
+            costCredits: 0,
+          },
+        };
+      }
+      if (n.type === 'video') {
+        const d = (n.data || {}) as Record<string, unknown>;
+        if (
+          d.inputMode === 'upload' ||
+          d.model === 'gflow-video-assemble' ||
+          d.referenceMode === 'video_assemble'
+        ) {
+          return n;
+        }
+        return {
+          ...n,
+          data: {
+            ...d,
+            model: 'comfyui-video',
+            maxCredits: 0,
+          },
+        };
+      }
+      return n;
+    }),
+  };
+}
+
 export function listCanvasTemplateSummaries(
-  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+  videoEngine: 'gflow' | 'comfyui' = 'gflow',
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
 ) {
   return CANVAS_WORKFLOW_TEMPLATES.map((tpl) =>
-    getCanvasTemplateSummary(tpl, videoEngine)
+    getCanvasTemplateSummary(tpl, videoEngine, runtimeMode, localImageProvider)
   );
 }
 
 export function getCanvasTemplateSummaryById(
   id: string,
-  videoEngine: 'gflow' | 'comfyui' = 'gflow'
+  videoEngine: 'gflow' | 'comfyui' = 'gflow',
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
 ) {
   const tpl = getCanvasTemplateById(id);
-  return tpl ? getCanvasTemplateSummary(tpl, videoEngine) : null;
+  return tpl
+    ? getCanvasTemplateSummary(tpl, videoEngine, runtimeMode, localImageProvider)
+    : null;
+}
+
+export function buildCanvasTemplateGraph(
+  id: string,
+  videoEngine: 'gflow' | 'comfyui' = 'gflow',
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli',
+  localImageProvider: 'codex' | 'agy' = 'codex'
+): SerializedCanvasGraph | null {
+  const tpl = getCanvasTemplateById(id);
+  if (!tpl) return null;
+  const raw = tpl.buildGraph(
+    runtimeMode === 'local-cli' ? 'comfyui' : videoEngine,
+    runtimeMode,
+    localImageProvider
+  );
+  return applyLocalCliOverridesToGraph(raw, runtimeMode, localImageProvider);
 }
 
 export function getCanvasTemplateById(id: string) {

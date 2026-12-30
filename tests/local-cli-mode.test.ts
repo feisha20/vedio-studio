@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  buildCanvasTemplateGraph,
+  listCanvasTemplateSummaries,
+} from '../lib/canvas-templates';
+import {
+  buildCodexExecArgs,
+  parseCodexJsonlEvents,
+} from '../lib/codex/client';
+import {
+  buildCliImageGenerationPrompt,
+  extractSavedImagePathFromText,
+} from '../lib/local-cli/image-tasks';
+import {
+  DEFAULT_PROVIDER_SETTINGS,
+  normalizeProviderSettings,
+  validateProviderSettings,
+} from '../lib/provider-settings';
+import { serializeProviderSettingsCookie } from '../lib/provider-settings-cookie';
+import {
+  buildCanvasOutputRelativePath,
+  resolveLocalMediaPathFromUrl,
+  resolveSafeOutputMediaPath,
+  sanitizeOutputFileStem,
+  sanitizeOutputFolderName,
+} from '../lib/storage/local';
+import {
+  applyCanvasAgentActions,
+  buildCanvasAgentPrompt,
+  parseCanvasAgentResponse,
+} from '../shared/lib/canvas/agent-actions';
+import {
+  getDefaultAudioModelForMode,
+  getDefaultImageModelForMode,
+  normalizeCanvasImageSettingsForModel,
+  syncImageTextForMode,
+} from '../shared/lib/canvas/model-options';
+import { computePipelineExecutionPlan } from '../shared/lib/canvas/pipeline';
+import type { SerializedCanvasGraph } from '../shared/lib/canvas/types';
+
+test('output directory helpers sanitize Chinese names, build paths, resolve URLs, and block traversal', () => {
+  const folder = sanitizeOutputFolderName('窗边拿铁 / 午后微光?!', '9a349f1b-f7fa-4b81-8918');
+  assert.equal(folder, '窗边拿铁-午后微光-9a349f1b');
+  assert.equal(sanitizeOutputFolderName(folder, '9a349f1b-f7fa-4b81-8918'), folder);
+  assert.equal(sanitizeOutputFileStem('@林晚 · 定妆照'), '林晚-定妆照');
+
+  const rel = buildCanvasOutputRelativePath({
+    outputFolder: folder,
+    category: 'images',
+    label: '分镜1 关键帧',
+    runId: '12345678-abcd-ef01',
+    ext: '.png',
+  });
+  assert.equal(rel, `${folder}/images/分镜1-关键帧-12345678.png`);
+
+  const safe = resolveSafeOutputMediaPath(rel, '/tmp/vs-test-output');
+  assert.equal(safe.absPath, `/tmp/vs-test-output/${rel}`);
+  assert.ok(safe.url.startsWith('/api/media/output/'));
+  assert.equal(
+    resolveLocalMediaPathFromUrl(safe.url, '/tmp/vs-test-output'),
+    safe.absPath
+  );
+  assert.throws(
+    () => resolveSafeOutputMediaPath('../etc/passwd', '/tmp/vs-test-output'),
+    /Invalid media path segment/
+  );
+});
+
+test('normalizeProviderSettings supports local-cli runtimeMode, legacy migration, and keeps cookie compact', () => {
+  const legacyComfy = normalizeProviderSettings({ videoEngine: 'comfyui' });
+  assert.equal(legacyComfy.runtimeMode, 'hybrid-comfyui');
+  assert.equal(legacyComfy.videoEngine, 'comfyui');
+
+  const localCli = normalizeProviderSettings({
+    runtimeMode: 'local-cli',
+    localCliProvider: 'codex',
+    localImageProvider: 'agy',
+    codexTimeoutSec: 9999,
+    outputDirRoot: '/Users/linjt/Documents/projects/vedio-studio/output/',
+  });
+  assert.equal(localCli.runtimeMode, 'local-cli');
+  assert.equal(localCli.videoEngine, 'comfyui');
+  assert.equal(localCli.localCliProvider, 'codex');
+  assert.equal(localCli.localImageProvider, 'agy');
+  assert.equal(localCli.codexTimeoutSec, 900);
+  assert.equal(
+    localCli.outputDirRoot,
+    '/Users/linjt/Documents/projects/vedio-studio/output'
+  );
+  assert.equal(validateProviderSettings(localCli).success, true);
+
+  const invalidRoot = normalizeProviderSettings({ outputDirRoot: 'relative/path' });
+  assert.equal(validateProviderSettings(invalidRoot).success, false);
+
+  const cookie = serializeProviderSettingsCookie(DEFAULT_PROVIDER_SETTINGS);
+  assert.ok(cookie.length < 2000, `cookie too large: ${cookie.length}`);
+});
+
+test('parseCodexJsonlEvents, buildCodexExecArgs, and CLI image prompt helpers work cleanly', () => {
+  const events = [
+    JSON.stringify({ type: 'thread.started', thread_id: 'thr-abc' }),
+    JSON.stringify({
+      type: 'item.completed',
+      item: { type: 'mcp_tool_call', name: 'image_gen.imagegen' },
+    }),
+    JSON.stringify({
+      type: 'item.completed',
+      item: { type: 'agent_message', text: '{"savedPath":"/tmp/out.png"}' },
+    }),
+    JSON.stringify({
+      type: 'turn.completed',
+      usage: { input_tokens: 100, output_tokens: 20, cached_input_tokens: 10 },
+    }),
+  ].join('\n');
+
+  const parsed = parseCodexJsonlEvents(events);
+  assert.equal(parsed.threadId, 'thr-abc');
+  assert.equal(parsed.lastAgentMessage, '{"savedPath":"/tmp/out.png"}');
+  assert.match(parsed.lastStatusHint || '', /image_gen/);
+  assert.deepEqual(parsed.usage, {
+    inputTokens: 100,
+    outputTokens: 20,
+    cachedInputTokens: 10,
+  });
+
+  const args = buildCodexExecArgs({
+    model: 'gpt-6.2-sol',
+    cwd: '/tmp',
+    addDirs: ['/tmp/out'],
+    sandboxMode: 'danger-full-access',
+    outputFile: '/tmp/last.txt',
+  });
+  assert.ok(args.includes('--ephemeral'));
+  assert.ok(args.includes('-s') && args.includes('danger-full-access'));
+  assert.equal(args[args.length - 1], '-');
+
+  assert.equal(
+    extractSavedImagePathFromText('Done! {"savedPath":"/tmp/a.png"}'),
+    '/tmp/a.png'
+  );
+  assert.equal(
+    extractSavedImagePathFromText('Saved image to /tmp/generated-hero.webp successfully'),
+    '/tmp/generated-hero.webp'
+  );
+
+  const codexPrompt = buildCliImageGenerationPrompt({
+    provider: 'codex',
+    prompt: '雨夜赛博街角',
+    aspectRatio: '16:9',
+    targetAbsPath: '/tmp/out/images/s1.png',
+    referenceImages: [{ absPath: '/tmp/anchor.png', role: 'scene' }],
+  });
+  assert.match(codexPrompt, /image_gen/);
+  assert.match(codexPrompt, /场景主锚点参考图/);
+
+  const agyPrompt = buildCliImageGenerationPrompt({
+    provider: 'agy',
+    prompt: '古风竹林',
+    targetAbsPath: '/tmp/out/images/s2.png',
+  });
+  assert.match(agyPrompt, /image-generator/);
+  assert.match(agyPrompt, /严禁调用任何 Google Flow MCP/);
+});
+
+test('local-cli pipeline lane assigns CLI images, characters, and TTS to local lane with 0 credits', () => {
+  const graph: SerializedCanvasGraph = {
+    version: 1,
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [
+      { id: 'ch-1', type: 'character', position: { x: 0, y: 0 }, data: { title: '@林晚', characterMode: 'create', prompt: '年轻女生' } },
+      { id: 'im-1', type: 'image', position: { x: 200, y: 0 }, data: { title: '关键帧1', model: 'codex-image', prompt: '窗边咖啡' } },
+      { id: 'vd-1', type: 'video', position: { x: 400, y: 0 }, data: { title: '视频1', model: 'comfyui-video', prompt: '推镜' } },
+      { id: 'au-1', type: 'audio', position: { x: 400, y: 200 }, data: { title: '旁白', model: 'local-edge-tts', prompt: '你好' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'ch-1', target: 'im-1' },
+      { id: 'e2', source: 'im-1', target: 'vd-1' },
+    ],
+  };
+
+  const plan = computePipelineExecutionPlan(graph, { runtimeMode: 'local-cli' });
+  assert.equal(plan.estimatedMaxCredits, 0);
+  const byId = new Map(plan.items.map((it) => [it.nodeId, it]));
+  assert.equal(byId.get('ch-1')?.executionLane, 'local');
+  assert.equal(byId.get('im-1')?.executionLane, 'local');
+  assert.equal(byId.get('im-1')?.isFlowImage, false);
+  assert.equal(byId.get('au-1')?.executionLane, 'local');
+  assert.equal(byId.get('vd-1')?.executionLane, 'comfyui');
+});
+
+test('local-cli templates, model helpers, and autonomous agent media hydration produce zero Flow models', () => {
+  assert.equal(getDefaultImageModelForMode('local-cli', 'codex'), 'codex-image');
+  assert.equal(getDefaultImageModelForMode('local-cli', 'agy'), 'agy-image');
+  assert.equal(getDefaultAudioModelForMode('local-cli'), 'local-edge-tts');
+  assert.equal(syncImageTextForMode('首帧关键画（Nano Banana 3）', 'local-cli', 'codex'), '首帧关键画（Codex 生图）');
+  assert.deepEqual(
+    normalizeCanvasImageSettingsForModel({ model: 'codex-image', resolution: '4K', aspectRatio: '21:9' }),
+    { resolution: '1K', aspectRatio: '16:9' }
+  );
+
+  const summaries = listCanvasTemplateSummaries('comfyui', 'local-cli', 'codex');
+  assert.match(summaries.find((s) => s.id === 'storyboard-film')?.nameZh || '', /Codex CLI/);
+
+  const graph = buildCanvasTemplateGraph('storyboard-film', 'comfyui', 'local-cli', 'agy');
+  assert.ok(graph);
+  for (const n of graph.nodes) {
+    if (n.type === 'image') assert.equal(n.data?.model, 'agy-image');
+    if (n.type === 'audio') assert.equal(n.data?.model, 'local-edge-tts');
+    if (n.type === 'video' && n.data?.referenceMode !== 'video_assemble') {
+      assert.equal(n.data?.model, 'comfyui-video');
+    }
+  }
+
+  const prompt = buildCanvasAgentPrompt({
+    message: '自由创作并直接出图',
+    canvasContext: '{}',
+    runtimeMode: 'local-cli',
+    localImageProvider: 'codex',
+    creativeMode: 'autonomous',
+    outputDirAbs: '/tmp/output/demo-1234',
+  });
+  assert.match(prompt, /自由发挥/);
+  assert.match(prompt, /\/tmp\/output\/demo-1234/);
+  assert.match(prompt, /image_gen/);
+
+  const parsed = parseCanvasAgentResponse(
+    JSON.stringify({
+      reply: '已自由创作并挂载图片',
+      actions: [
+        {
+          type: 'add_node',
+          nodeType: 'image',
+          title: '主视觉',
+          prompt: '赛博猫',
+          imagePath: '/tmp/output/demo-1234/images/cat.png',
+        },
+      ],
+    }),
+    {
+      runtimeMode: 'local-cli',
+      defaultImageModel: 'codex-image',
+      defaultVideoModel: 'comfyui-video',
+      defaultAudioModel: 'local-edge-tts',
+    }
+  );
+  assert.equal(parsed.actions[0]?.type, 'add_node');
+  if (parsed.actions[0]?.type === 'add_node') {
+    parsed.actions[0].image = {
+      url: '/api/media/output/demo-1234/images/cat.png',
+      source: 'generated',
+      localPath: '/tmp/output/demo-1234/images/cat.png',
+    };
+  }
+  const applied = applyCanvasAgentActions(
+    { version: 1, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    parsed.actions,
+    { runtimeMode: 'local-cli', localImageProvider: 'codex' }
+  );
+  const imgNode = applied.graph.nodes[0];
+  assert.equal(imgNode?.data?.model, 'codex-image');
+  assert.equal(imgNode?.data?.status, 'success');
+  assert.equal(
+    (imgNode?.data?.image as { url?: string } | undefined)?.url,
+    '/api/media/output/demo-1234/images/cat.png'
+  );
+});

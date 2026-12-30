@@ -3,6 +3,11 @@ import { z } from 'zod';
 import type { ProviderSettings } from '@/lib/types';
 
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
+  runtimeMode: 'flow',
+  localCliProvider: 'codex',
+  localImageProvider: 'codex',
+  outputDirRoot: '',
+
   gflowTransport: 'auto',
   flowMcpUrl: '',
   flowMcpPauseMinSec: 5,
@@ -29,6 +34,10 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   agyDefaultModel: 'gemini-4-hydrogen-medium',
   agyTimeoutSec: 180,
 
+  codexCliPath: '',
+  codexDefaultModel: 'gpt-6.2-sol',
+  codexTimeoutSec: 300,
+
   openrouterApiKey: '',
   openrouterBaseUrl: 'https://openrouter.ai/api/v1',
   replicateApiToken: '',
@@ -46,6 +55,11 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 };
 
 const baseSchema = z.object({
+  runtimeMode: z.enum(['flow', 'hybrid-comfyui', 'local-cli']),
+  localCliProvider: z.enum(['codex', 'agy']),
+  localImageProvider: z.enum(['codex', 'agy']),
+  outputDirRoot: z.string(),
+
   gflowTransport: z.enum(['auto', 'flow-mcp', 'mcp', 'cli']),
   flowMcpUrl: z.string(),
   flowMcpPauseMinSec: z.number().int().min(0).max(180),
@@ -67,10 +81,14 @@ const baseSchema = z.object({
   comfyuiEndImageNodeId: z.string(),
   comfyuiNegativePrompt: z.string(),
 
-  aiTextProvider: z.enum(['auto', 'agy', 'openrouter', 'cyberbara']),
+  aiTextProvider: z.enum(['auto', 'agy', 'codex', 'openrouter', 'cyberbara']),
   agyCliPath: z.string(),
   agyDefaultModel: z.string(),
   agyTimeoutSec: z.number().int().min(15).max(600),
+
+  codexCliPath: z.string(),
+  codexDefaultModel: z.string(),
+  codexTimeoutSec: z.number().int().min(30).max(900),
 
   openrouterApiKey: z.string(),
   openrouterBaseUrl: z.string(),
@@ -119,6 +137,17 @@ export const providerSettingsSchema = baseSchema.superRefine((value, ctx) => {
       code: z.ZodIssueCode.custom,
       path: ['comfyuiBaseUrl'],
       message: 'ComfyUI 服务地址格式不正确，请填写完整网址（如 http://127.0.0.1:8188）。',
+    });
+  }
+
+  if (
+    value.outputDirRoot.trim() &&
+    !/^(?:\/|[a-zA-Z]:[\\/])/.test(value.outputDirRoot.trim())
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['outputDirRoot'],
+      message: '产物根目录必须是绝对路径（例如 /Users/linjt/Documents/projects/vedio-studio/output）。',
     });
   }
 
@@ -257,8 +286,23 @@ export function normalizeProviderSettings(
       ? input.gflowTransport
       : 'auto';
 
-  const videoEngine =
+  const hasExplicitRuntimeMode =
+    input.runtimeMode === 'flow' ||
+    input.runtimeMode === 'hybrid-comfyui' ||
+    input.runtimeMode === 'local-cli';
+  const inferredVideoEngine =
     input.videoEngine === 'comfyui' ? 'comfyui' : 'gflow';
+  const runtimeMode: ProviderSettings['runtimeMode'] = hasExplicitRuntimeMode
+    ? input.runtimeMode!
+    : inferredVideoEngine === 'comfyui'
+      ? 'hybrid-comfyui'
+      : 'flow';
+  const videoEngine: ProviderSettings['videoEngine'] =
+    runtimeMode === 'flow' ? 'gflow' : 'comfyui';
+  const localCliProvider: ProviderSettings['localCliProvider'] =
+    input.localCliProvider === 'agy' ? 'agy' : 'codex';
+  const localImageProvider: ProviderSettings['localImageProvider'] =
+    input.localImageProvider === 'agy' ? 'agy' : 'codex';
 
   const gflowBrowserVisibility =
     input.gflowBrowserVisibility === 'headless' ||
@@ -272,8 +316,15 @@ export function normalizeProviderSettings(
       ? Math.min(600, Math.floor(rawAgyTimeout))
       : DEFAULT_PROVIDER_SETTINGS.agyTimeoutSec;
 
+  const rawCodexTimeout = Number(input.codexTimeoutSec);
+  const codexTimeoutSec =
+    Number.isFinite(rawCodexTimeout) && rawCodexTimeout >= 30
+      ? Math.min(900, Math.floor(rawCodexTimeout))
+      : DEFAULT_PROVIDER_SETTINGS.codexTimeoutSec;
+
   const aiTextProvider =
     input.aiTextProvider === 'agy' ||
+    input.aiTextProvider === 'codex' ||
     input.aiTextProvider === 'openrouter' ||
     input.aiTextProvider === 'cyberbara'
       ? input.aiTextProvider
@@ -290,6 +341,13 @@ export function normalizeProviderSettings(
   return {
     ...DEFAULT_PROVIDER_SETTINGS,
     ...input,
+    runtimeMode,
+    localCliProvider,
+    localImageProvider,
+    outputDirRoot:
+      typeof input.outputDirRoot === 'string'
+        ? input.outputDirRoot.trim().replace(/\/+$/, '')
+        : '',
     gflowTransport,
     flowMcpUrl:
       typeof input.flowMcpUrl === 'string' ? input.flowMcpUrl.trim() : '',
@@ -337,6 +395,14 @@ export function normalizeProviderSettings(
         ? input.agyDefaultModel.trim()
         : DEFAULT_PROVIDER_SETTINGS.agyDefaultModel,
     agyTimeoutSec,
+    codexCliPath:
+      typeof input.codexCliPath === 'string' ? input.codexCliPath.trim() : '',
+    codexDefaultModel:
+      typeof input.codexDefaultModel === 'string' &&
+      input.codexDefaultModel.trim()
+        ? input.codexDefaultModel.trim()
+        : DEFAULT_PROVIDER_SETTINGS.codexDefaultModel,
+    codexTimeoutSec,
     storageProvider,
   };
 }

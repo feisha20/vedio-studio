@@ -1,19 +1,39 @@
+import { existsSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
+import path from 'node:path';
+
 import {
   normalizeAgyModelForExecution,
   resolveAgyCliPath,
   runAgyPrintSync,
 } from '@/lib/agy/client';
+import { resolveCodexCliPath, runCodexExecSync } from '@/lib/codex/client';
+import { runAgyImageSubagentSync } from '@/lib/local-cli/image-tasks';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
+import {
+  ensureCanvasOutputDirs,
+  guessMimeTypeFromPath,
+  importLocalFileIntoOutputDir,
+  isInsideOutputRoot,
+  LOCAL_MEDIA_ROOT,
+  resolveOutputRoot,
+  resolveSafeOutputMediaPath,
+  sanitizeOutputFileStem,
+  sanitizeOutputFolderName,
+} from '@/lib/storage/local';
 import {
   buildCanvasAgentPrompt,
   parseCanvasAgentResponse,
   serializeCanvasContextForAgent,
+  type CanvasAgentAction,
   type CanvasAgentHistoryMessage,
 } from '@/shared/lib/canvas/agent-actions';
 import {
   createEmptyCanvasGraph,
+  type CanvasNodeMedia,
   type SerializedCanvasGraph,
 } from '@/shared/lib/canvas/types';
+import { findLocalCanvasDocumentById } from '@/shared/models/local-canvas-store';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -22,7 +42,105 @@ function formatSseEvent(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-export async function POST(request: Request) {
+async function hydrateLocalMediaFromPath({
+  rawPath,
+  outputFolder,
+  customRoot,
+  category,
+}: {
+  rawPath: string;
+  outputFolder: string;
+  customRoot?: string | null;
+  category: 'images' | 'characters' | 'videos' | 'audio';
+}): Promise<CanvasNodeMedia | null> {
+  const cleaned = String(rawPath || '').trim();
+  if (!cleaned || !path.isAbsolute(cleaned) || !existsSync(cleaned)) {
+    return null;
+  }
+  const info = await stat(cleaned).catch(() => null);
+  if (!info || !info.isFile() || info.size < 64) {
+    return null;
+  }
+  const root = resolveOutputRoot(customRoot);
+  if (isInsideOutputRoot(cleaned, customRoot)) {
+    const rel = path.relative(root, path.resolve(cleaned)).split(path.sep).join('/');
+    const safe = resolveSafeOutputMediaPath(rel, customRoot);
+    return {
+      url: safe.url,
+      source: 'generated',
+      assetId: safe.key,
+      mimeType: guessMimeTypeFromPath(cleaned),
+      size: info.size,
+      localPath: safe.absPath,
+    };
+  }
+  const ext = path.extname(cleaned) || (category === 'videos' ? '.mp4' : category === 'audio' ? '.mp3' : '.png');
+  const targetRel = `${outputFolder}/${category}/${sanitizeOutputFileStem(
+    path.basename(cleaned, ext),
+    'asset',
+    40
+  )}-${Date.now().toString(36).slice(-4)}${ext}`;
+  const imported = await importLocalFileIntoOutputDir(cleaned, targetRel, customRoot);
+  return {
+    url: imported.url,
+    source: 'generated',
+    assetId: imported.key,
+    mimeType: imported.mimeType,
+    size: imported.size,
+    localPath: imported.absPath,
+  };
+}
+
+async function scanCreatedOutputFiles(
+  outputFolder: string,
+  absDir: string,
+  sinceMs: number,
+  customRoot?: string | null
+) {
+  const found: Array<{
+    name: string;
+    category: string;
+    url: string;
+    absPath: string;
+    size: number;
+    mimeType: string;
+  }> = [];
+
+  async function walk(dir: string, depth: number) {
+    if (depth > 2) return;
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await walk(full, depth + 1);
+      } else if (entry.isFile()) {
+        const info = await stat(full).catch(() => null);
+        if (!info || info.mtimeMs < sinceMs - 1500) continue;
+        const relInside = path.relative(absDir, full).split(path.sep).join('/');
+        const relFromRoot = `${outputFolder}/${relInside}`;
+        const safe = resolveSafeOutputMediaPath(relFromRoot, customRoot);
+        found.push({
+          name: entry.name,
+          category: relInside.includes('/') ? relInside.split('/')[0] : 'root',
+          url: safe.url,
+          absPath: full,
+          size: info.size,
+          mimeType: guessMimeTypeFromPath(full),
+        });
+      }
+    }
+  }
+
+  await walk(absDir, 0);
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function POST(
+  request: Request,
+  { params }: { params: Promise<{ canvasId: string }> }
+) {
+  const { canvasId } = await params;
   const encoder = new TextEncoder();
   let heartbeat: ReturnType<typeof setInterval> | null = null;
 
@@ -57,6 +175,8 @@ export async function POST(request: Request) {
           selectedNodeId?: string | null;
           characters?: Array<{ entityId?: string | null; displayName: string }>;
           model?: string;
+          engine?: 'agy' | 'codex';
+          creativeMode?: 'fast' | 'autonomous';
         };
 
         const message = String(body.message || '').trim();
@@ -67,7 +187,23 @@ export async function POST(request: Request) {
         }
 
         const settings = await readProviderSettingsFromCookie();
-        if (!resolveAgyCliPath(settings.agyCliPath)) {
+        const engine: 'agy' | 'codex' =
+          body.engine === 'codex' || body.engine === 'agy'
+            ? body.engine
+            : settings.runtimeMode === 'local-cli'
+              ? settings.localCliProvider
+              : 'agy';
+        const creativeMode: 'fast' | 'autonomous' =
+          body.creativeMode === 'autonomous' ? 'autonomous' : 'fast';
+
+        if (engine === 'codex' && !resolveCodexCliPath(settings.codexCliPath)) {
+          send('error', {
+            message: '未检测到本机 Codex CLI，请先安装并执行 codex login。',
+          });
+          close();
+          return;
+        }
+        if (engine === 'agy' && !resolveAgyCliPath(settings.agyCliPath)) {
           send('error', {
             message:
               '未检测到本机 Antigravity CLI（agy），请先在终端执行 agy login。',
@@ -78,8 +214,20 @@ export async function POST(request: Request) {
 
         send('status', {
           stage: 'analyzing',
-          text: '正在读取当前画布节点与角色上下文…',
+          text: '正在读取当前画布节点与产物目录上下文…',
         });
+
+        const canvasDoc = await findLocalCanvasDocumentById(canvasId);
+        const outputFolder =
+          canvasDoc?.outputFolder?.trim() ||
+          sanitizeOutputFolderName(
+            body.canvasTitle || canvasDoc?.title || '未命名作品',
+            canvasId
+          );
+        const outputDirAbs =
+          creativeMode === 'autonomous' || settings.runtimeMode === 'local-cli'
+            ? await ensureCanvasOutputDirs(outputFolder, settings.outputDirRoot)
+            : undefined;
 
         const existingCharacters = Array.isArray(body.characters)
           ? body.characters.filter(
@@ -90,10 +238,13 @@ export async function POST(request: Request) {
             )
           : [];
 
-        const model = normalizeAgyModelForExecution(
-          String(body.model || ''),
-          settings.agyDefaultModel
-        );
+        const model =
+          engine === 'codex'
+            ? String(body.model || settings.codexDefaultModel || 'gpt-6.2-sol').trim()
+            : normalizeAgyModelForExecution(
+                String(body.model || ''),
+                settings.agyDefaultModel
+              );
 
         const graph = body.graph || createEmptyCanvasGraph();
         const canvasContext = serializeCanvasContextForAgent(graph, {
@@ -107,12 +258,25 @@ export async function POST(request: Request) {
           history: Array.isArray(body.history) ? body.history : [],
           canvasContext,
           defaultVideoEngine: settings.videoEngine,
+          runtimeMode: settings.runtimeMode,
+          localImageProvider: settings.localImageProvider,
+          creativeMode,
+          outputDirAbs,
         });
 
         send('status', {
           stage: 'thinking',
-          text: 'AI 导演正在构思并生成画布指令…',
+          text:
+            engine === 'codex'
+              ? creativeMode === 'autonomous'
+                ? 'Codex 正在自由发挥创作（可直接生图并写入产物目录）…'
+                : 'Codex 正在构思并生成画布指令…'
+              : creativeMode === 'autonomous'
+                ? 'Antigravity 正在自由发挥创作（可调用 image-generator 直出图片）…'
+                : 'AI 导演正在构思并生成画布指令…',
           model,
+          engine,
+          creativeMode,
         });
 
         heartbeat = setInterval(() => {
@@ -126,13 +290,56 @@ export async function POST(request: Request) {
           }
         }, 5000);
 
-        const result = await runAgyPrintSync({
-          cliPath: settings.agyCliPath,
-          prompt,
-          model,
-          timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
-          signal: request.signal,
-        });
+        const startedAtMs = Date.now();
+        let responseText = '';
+        let durationSeconds: number | null = null;
+
+        if (engine === 'codex') {
+          const res = await runCodexExecSync({
+            cliPath: settings.codexCliPath,
+            prompt,
+            model,
+            cwd: process.cwd(),
+            addDirs: outputDirAbs
+              ? [outputDirAbs, LOCAL_MEDIA_ROOT]
+              : [LOCAL_MEDIA_ROOT],
+            sandboxMode:
+              creativeMode === 'autonomous' ? 'danger-full-access' : 'read-only',
+            timeoutSec:
+              creativeMode === 'autonomous'
+                ? Math.max(settings.codexTimeoutSec || 300, 360)
+                : Math.max(settings.codexTimeoutSec || 180, 180),
+            signal: request.signal,
+            onStatus: (hint) => {
+              send('status', { stage: 'thinking', text: hint, model, engine });
+            },
+          });
+          responseText = res.text;
+          durationSeconds = res.durationSeconds;
+        } else if (creativeMode === 'autonomous') {
+          const res = await runAgyImageSubagentSync({
+            cliPath: settings.agyCliPath,
+            prompt,
+            model,
+            addDirs: outputDirAbs
+              ? [outputDirAbs, LOCAL_MEDIA_ROOT]
+              : [LOCAL_MEDIA_ROOT],
+            timeoutSec: Math.max(settings.agyTimeoutSec || 180, 360),
+            signal: request.signal,
+          });
+          responseText = res.text;
+          durationSeconds = res.durationSeconds;
+        } else {
+          const res = await runAgyPrintSync({
+            cliPath: settings.agyCliPath,
+            prompt,
+            model,
+            timeoutSec: Math.max(settings.agyTimeoutSec || 180, 180),
+            signal: request.signal,
+          });
+          responseText = res.text;
+          durationSeconds = res.durationSeconds;
+        }
 
         if (heartbeat) {
           clearInterval(heartbeat);
@@ -141,23 +348,137 @@ export async function POST(request: Request) {
 
         send('status', {
           stage: 'applying',
-          text: '正在解析并同步渲染画布…',
+          text: '正在解析并同步挂载产物到画布…',
         });
 
-        const parsed = parseCanvasAgentResponse(result.text, {
+        const defaultVideoModel =
+          settings.runtimeMode === 'local-cli' || settings.videoEngine === 'comfyui'
+            ? 'comfyui-video'
+            : 'gflow-omni-1.2-flash';
+        const defaultImageModel =
+          settings.runtimeMode === 'local-cli'
+            ? settings.localImageProvider === 'agy'
+              ? 'agy-image'
+              : 'codex-image'
+            : 'gflow-nano-banana-3';
+        const defaultAudioModel =
+          settings.runtimeMode === 'local-cli'
+            ? 'local-edge-tts'
+            : 'gflow-edge-tts';
+
+        const parsed = parseCanvasAgentResponse(responseText, {
           existingCharacters,
-          defaultVideoModel:
-            settings.videoEngine === 'comfyui'
-              ? 'comfyui-video'
-              : 'gflow-omni-1.2-flash',
+          defaultVideoModel,
+          defaultImageModel,
+          defaultAudioModel,
+          runtimeMode: settings.runtimeMode,
           userMessage: message,
         });
 
+        // Hydrate any local file paths emitted by autonomous Codex / AGY runs
+        const hydratedActions: CanvasAgentAction[] = [];
+        for (const action of parsed.actions) {
+          if (action.type === 'add_node') {
+            const next = { ...action };
+            if (next.imagePath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: next.imagePath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'images',
+              });
+              if (m) next.image = m;
+            }
+            if (next.avatarPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: next.avatarPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'characters',
+              });
+              if (m) next.avatar = m;
+            }
+            if (next.videoPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: next.videoPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'videos',
+              });
+              if (m) next.video = m;
+            }
+            if (next.audioPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: next.audioPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'audio',
+              });
+              if (m) next.audio = m;
+            }
+            hydratedActions.push(next);
+          } else if (action.type === 'update_node') {
+            const nextPatch = { ...action.patch };
+            if (nextPatch.imagePath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: nextPatch.imagePath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'images',
+              });
+              if (m) nextPatch.image = m;
+            }
+            if (nextPatch.avatarPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: nextPatch.avatarPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'characters',
+              });
+              if (m) nextPatch.avatar = m;
+            }
+            if (nextPatch.videoPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: nextPatch.videoPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'videos',
+              });
+              if (m) nextPatch.video = m;
+            }
+            if (nextPatch.audioPath) {
+              const m = await hydrateLocalMediaFromPath({
+                rawPath: nextPatch.audioPath,
+                outputFolder,
+                customRoot: settings.outputDirRoot,
+                category: 'audio',
+              });
+              if (m) nextPatch.audio = m;
+            }
+            hydratedActions.push({ ...action, patch: nextPatch });
+          } else {
+            hydratedActions.push(action);
+          }
+        }
+
+        const createdFiles = outputDirAbs
+          ? await scanCreatedOutputFiles(
+              outputFolder,
+              outputDirAbs,
+              startedAtMs,
+              settings.outputDirRoot
+            )
+          : [];
+
         send('result', {
           reply: parsed.reply,
-          actions: parsed.actions,
+          actions: hydratedActions,
           model,
-          durationSeconds: result.durationSeconds,
+          engine,
+          creativeMode,
+          durationSeconds,
+          outputFolder,
+          createdFiles,
         });
         send('done', {});
       } catch (error) {

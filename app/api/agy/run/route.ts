@@ -3,6 +3,7 @@ import {
   normalizeAgyModelForExecution,
   runAgyPrintSync,
 } from '@/lib/agy/client';
+import { runCodexExecSync } from '@/lib/codex/client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
 import {
   LOCAL_MEDIA_ROOT,
@@ -53,26 +54,47 @@ export async function POST(request: Request) {
         typeof body.systemHint === 'string' ? body.systemHint : undefined,
     });
 
-    const result = await runAgyPrintSync({
-      cliPath: settings.agyCliPath,
-      prompt: composedPrompt,
-      model,
-      effort: typeof body.effort === 'string' ? body.effort : undefined,
-      timeoutSec:
-        typeof body.timeoutSec === 'number' && Number.isFinite(body.timeoutSec)
-          ? body.timeoutSec
-          : settings.agyTimeoutSec,
-      addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
-      imageLocalPaths,
-      signal: request.signal,
-      jsonSchema:
-        typeof body.jsonSchema === 'string' ? body.jsonSchema : undefined,
-    });
+    const useCodex =
+      settings.aiTextProvider === 'codex' ||
+      (settings.runtimeMode === 'local-cli' &&
+        settings.localCliProvider === 'codex' &&
+        settings.aiTextProvider === 'auto');
+
+    const result = useCodex
+      ? await runCodexExecSync({
+          cliPath: settings.codexCliPath,
+          prompt: composedPrompt,
+          model: String(body.model || settings.codexDefaultModel || 'gpt-6.2-sol').trim(),
+          imagePaths: imageLocalPaths,
+          addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
+          timeoutSec:
+            typeof body.timeoutSec === 'number' && Number.isFinite(body.timeoutSec)
+              ? body.timeoutSec
+              : settings.codexTimeoutSec,
+          signal: request.signal,
+        })
+      : await runAgyPrintSync({
+          cliPath: settings.agyCliPath,
+          prompt: composedPrompt,
+          model,
+          effort: typeof body.effort === 'string' ? body.effort : undefined,
+          timeoutSec:
+            typeof body.timeoutSec === 'number' && Number.isFinite(body.timeoutSec)
+              ? body.timeoutSec
+              : settings.agyTimeoutSec,
+          addDirs: imageLocalPaths.length > 0 ? [LOCAL_MEDIA_ROOT] : undefined,
+          imageLocalPaths,
+          signal: request.signal,
+          jsonSchema:
+            typeof body.jsonSchema === 'string' ? body.jsonSchema : undefined,
+        });
 
     return respData({
       text: result.text,
-      model,
-      conversationId: result.conversationId,
+      model: useCodex
+        ? String(body.model || settings.codexDefaultModel || 'gpt-6.2-sol').trim()
+        : model,
+      conversationId: 'conversationId' in result ? result.conversationId : null,
       durationSeconds: result.durationSeconds,
       usage: result.usage,
     });

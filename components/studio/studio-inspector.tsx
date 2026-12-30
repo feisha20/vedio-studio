@@ -109,6 +109,7 @@ interface StudioInspectorProps {
   nodeCounts: Record<CanvasNodeType, number>;
   flowProjectId?: string | null;
   flowProjectTitle: string | null;
+  runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
   onRefreshCharacters?: (syncThumbnails?: boolean) => void;
   downstreamCount?: number;
   isPipelineRunning?: boolean;
@@ -183,6 +184,7 @@ export function StudioInspector({
   nodeCounts,
   flowProjectId,
   flowProjectTitle,
+  runtimeMode = 'flow',
   onRefreshCharacters,
   downstreamCount = 0,
   isPipelineRunning = false,
@@ -1297,9 +1299,15 @@ export function StudioInspector({
                   </div>
 
                   {!flowProjectId ? (
-                    <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
-                      请先在顶部栏绑定一个 Google Flow 项目后再创建或引用角色。
-                    </div>
+                    runtimeMode === 'local-cli' ? (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
+                        纯本地模式：角色定妆照直接由 Codex / Antigravity CLI 原生生成并保存到 <code>output/characters/</code>，无需绑定 Flow 项目。
+                      </div>
+                    ) : (
+                      <div className="rounded-lg border border-amber-200 bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                        请先在顶部栏绑定一个 Google Flow 项目后再创建或引用角色。
+                      </div>
+                    )
                   ) : null}
 
                   {charData.characterMode === 'existing' ? (

@@ -406,6 +406,7 @@ export interface CanvasDocumentSummary {
   preview: CanvasPreviewSummary;
   flowProjectId?: string | null;
   flowProjectTitle?: string | null;
+  outputFolder?: string | null;
   lastOpenedAt: string | null;
   createdAt: string | null;
   updatedAt: string | null;

@@ -5,6 +5,159 @@ import { createHash } from 'node:crypto';
 
 export const LOCAL_MEDIA_URL_PREFIX = '/api/media/local/';
 export const LOCAL_MEDIA_ROOT = path.resolve(process.cwd(), 'data', 'media');
+export const LOCAL_OUTPUT_URL_PREFIX = '/api/media/output/';
+export const LOCAL_OUTPUT_ROOT = path.resolve(process.cwd(), 'output');
+
+export type CanvasOutputCategory =
+  | 'characters'
+  | 'images'
+  | 'videos'
+  | 'audio'
+  | 'final'
+  | 'agent';
+
+export function resolveOutputRoot(customRoot?: string | null): string {
+  const trimmed = String(customRoot || '').trim();
+  if (trimmed && /^(?:\/|[a-zA-Z]:[\\/])/.test(trimmed)) {
+    return path.resolve(trimmed);
+  }
+  return LOCAL_OUTPUT_ROOT;
+}
+
+export function sanitizeOutputFileStem(
+  label: string,
+  fallback = 'asset',
+  maxLen = 36
+): string {
+  const cleaned = String(label || '')
+    .trim()
+    .replace(/^@+/, '')
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+    .slice(0, maxLen)
+    .replace(/[-_]+$/g, '');
+  return cleaned || fallback;
+}
+
+export function sanitizeOutputFolderName(
+  title: string,
+  canvasId: string
+): string {
+  const suffix = String(canvasId || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 8)
+    .toLowerCase();
+  const base = sanitizeOutputFileStem(title, '未命名作品', 40);
+  if (!suffix) return base;
+  if (base.toLowerCase().endsWith(`-${suffix}`) || base.toLowerCase() === suffix) {
+    return base;
+  }
+  return `${base}-${suffix}`;
+}
+
+export function buildCanvasOutputRelativePath({
+  outputFolder,
+  category,
+  label,
+  runId,
+  ext,
+}: {
+  outputFolder: string;
+  category: CanvasOutputCategory;
+  label: string;
+  runId: string;
+  ext: string;
+}): string {
+  const folder = sanitizeOutputFileStem(outputFolder, '未命名作品', 64);
+  const stem = sanitizeOutputFileStem(label, category, 36);
+  const shortRun = String(runId || '')
+    .replace(/[^a-zA-Z0-9]/g, '')
+    .slice(0, 8)
+    .toLowerCase();
+  const safeExt = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+  const fileName = shortRun ? `${stem}-${shortRun}${safeExt}` : `${stem}${safeExt}`;
+  return `${folder}/${category}/${fileName}`;
+}
+
+export function resolveSafeOutputMediaPath(
+  relativePath: string,
+  customRoot?: string | null
+): {
+  absPath: string;
+  key: string;
+  url: string;
+} {
+  const root = resolveOutputRoot(customRoot);
+  const segments = normalizeRelativeSegments(relativePath);
+  const absPath = path.resolve(root, ...segments);
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+
+  if (absPath !== root && !absPath.startsWith(rootWithSep)) {
+    throw new Error('Media path escapes output directory.');
+  }
+
+  const key = segments.join('/');
+  return {
+    absPath,
+    key,
+    url: `${LOCAL_OUTPUT_URL_PREFIX}${segments.map(encodeURIComponent).join('/')}`,
+  };
+}
+
+export function isInsideOutputRoot(
+  absPath: string,
+  customRoot?: string | null
+): boolean {
+  const root = resolveOutputRoot(customRoot);
+  const resolved = path.resolve(absPath);
+  const rootWithSep = root.endsWith(path.sep) ? root : `${root}${path.sep}`;
+  return resolved.startsWith(rootWithSep);
+}
+
+export async function ensureCanvasOutputDirs(
+  outputFolder: string,
+  customRoot?: string | null
+): Promise<string> {
+  const safeFolder = sanitizeOutputFileStem(outputFolder, '未命名作品', 64);
+  const base = resolveSafeOutputMediaPath(safeFolder, customRoot).absPath;
+  await Promise.all(
+    (['characters', 'images', 'videos', 'audio', 'final', 'agent'] as const).map(
+      (cat) => mkdir(path.join(base, cat), { recursive: true })
+    )
+  );
+  return base;
+}
+
+export async function importLocalFileIntoOutputDir(
+  sourceAbsPath: string,
+  targetRelativePath: string,
+  customRoot?: string | null
+): Promise<{
+  url: string;
+  key: string;
+  absPath: string;
+  mimeType: string;
+  size: number;
+}> {
+  const resolvedSource = path.resolve(sourceAbsPath);
+  const info = await stat(resolvedSource);
+  if (!info.isFile()) {
+    throw new Error(`Output media file not found: ${resolvedSource}`);
+  }
+  const safe = resolveSafeOutputMediaPath(targetRelativePath, customRoot);
+  await mkdir(path.dirname(safe.absPath), { recursive: true });
+  if (path.resolve(safe.absPath) !== resolvedSource) {
+    await copyFile(resolvedSource, safe.absPath);
+  }
+  return {
+    url: safe.url,
+    key: safe.key,
+    absPath: safe.absPath,
+    mimeType: guessMimeTypeFromPath(safe.absPath),
+    size: info.size,
+  };
+}
 
 function normalizeRelativeSegments(relativePath: string): string[] {
   const cleaned = relativePath
@@ -49,8 +202,29 @@ export function resolveSafeLocalMediaPath(relativePath: string): {
   };
 }
 
-export function resolveLocalMediaPathFromUrl(url: string): string | null {
+export function resolveLocalMediaPathFromUrl(
+  url: string,
+  customOutputRoot?: string | null
+): string | null {
   const trimmed = String(url || '').trim();
+  if (trimmed.startsWith(LOCAL_OUTPUT_URL_PREFIX)) {
+    const rawRel = trimmed
+      .slice(LOCAL_OUTPUT_URL_PREFIX.length)
+      .split('?')[0]
+      .split('#')[0];
+    try {
+      const decoded = rawRel
+        .split('/')
+        .filter(Boolean)
+        .map((part) => decodeURIComponent(part))
+        .join('/');
+      const { absPath } = resolveSafeOutputMediaPath(decoded, customOutputRoot);
+      return absPath;
+    } catch {
+      return null;
+    }
+  }
+
   if (!trimmed.startsWith(LOCAL_MEDIA_URL_PREFIX)) {
     return null;
   }

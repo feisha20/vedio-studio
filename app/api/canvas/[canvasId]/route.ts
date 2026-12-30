@@ -1,5 +1,6 @@
 import { GflowClient } from '@/lib/gflow/client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
+import { sanitizeOutputFileStem } from '@/lib/storage/local';
 import { respData, respErr } from '@/shared/lib/resp';
 import {
   deleteLocalCanvasDocument,
@@ -31,13 +32,15 @@ export async function PATCH(
     title?: string;
     flowProjectId?: string | null;
     flowProjectTitle?: string | null;
+    outputFolder?: string | null;
     switchFlow?: boolean;
   };
 
   const hasMetaUpdate =
     body.title !== undefined ||
     body.flowProjectId !== undefined ||
-    body.flowProjectTitle !== undefined;
+    body.flowProjectTitle !== undefined ||
+    body.outputFolder !== undefined;
 
   if (!hasMetaUpdate) {
     return respErr('No canvas fields provided to update');
@@ -79,10 +82,16 @@ export async function PATCH(
     }
   }
 
+  const nextOutputFolder =
+    typeof body.outputFolder === 'string' && body.outputFolder.trim()
+      ? sanitizeOutputFileStem(body.outputFolder.trim(), '未命名作品', 64)
+      : undefined;
+
   const canvas = await updateLocalCanvasDocumentMeta(canvasId, {
     title: body.title !== undefined ? String(body.title).trim() : undefined,
     flowProjectId: body.flowProjectId,
     flowProjectTitle: resolvedFlowProjectTitle,
+    outputFolder: nextOutputFolder,
   });
   if (!canvas) {
     return respErr('canvas not found');
