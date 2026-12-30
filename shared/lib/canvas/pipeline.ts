@@ -190,12 +190,14 @@ export function computePipelineExecutionPlan(
     startNodeId?: string | null;
     defaultVideoMaxCredits?: number;
     runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+    localImageProvider?: 'flow' | 'codex' | 'agy';
   }
 ): PipelineExecutionPlan {
   const mode: PipelineRunMode = options?.mode || 'pending';
   const startNodeId = options?.startNodeId?.trim() || null;
   const runtimeMode = options?.runtimeMode;
   const isLocalCliMode = runtimeMode === 'local-cli';
+  const useFlowImagesInLocalCli = options?.localImageProvider === 'flow';
   const defaultVideoMaxCredits =
     typeof options?.defaultVideoMaxCredits === 'number' &&
     Number.isFinite(options.defaultVideoMaxCredits)
@@ -358,9 +360,13 @@ export function computePipelineExecutionPlan(
       data.nodeType === 'image' &&
       (data.model === 'codex-image' ||
         data.model === 'agy-image' ||
-        isLocalCliMode);
+        (isLocalCliMode &&
+          !useFlowImagesInLocalCli &&
+          !data.model?.startsWith('gflow-')));
     const isLocalCharacter =
-      data.nodeType === 'character' && isLocalCliMode;
+      data.nodeType === 'character' &&
+      isLocalCliMode &&
+      !useFlowImagesInLocalCli;
     const executionLane: PipelineExecutionLane =
       data.nodeType === 'text' ||
       data.nodeType === 'audio' ||

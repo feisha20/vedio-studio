@@ -17,6 +17,7 @@ export type AiTextProviderMode =
   | 'cyberbara';
 export type RuntimeMode = 'flow' | 'hybrid-comfyui' | 'local-cli';
 export type LocalCliProvider = 'codex' | 'agy';
+export type LocalImageProvider = 'flow' | 'codex' | 'agy';
 export type StorageProviderKind =
   | 'local'
   | 'disabled'
@@ -47,7 +48,7 @@ export interface ProviderSettings {
   // High-level Studio runtime mode
   runtimeMode: RuntimeMode;
   localCliProvider: LocalCliProvider;
-  localImageProvider: LocalCliProvider;
+  localImageProvider: LocalImageProvider;
   outputDirRoot: string;
 
   // Google Flow (gflow CLI & MCP) settings

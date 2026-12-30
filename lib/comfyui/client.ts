@@ -257,9 +257,19 @@ export function prepareComfyVideoPrompt(params: {
       ? Math.max(3, Math.min(10, params.durationSec))
       : 6;
 
+  const hasH3I2vNode = Object.values(params.workflow).some(
+    (node) => node?.class_type === 'MiniMaxH3ImageToVideo'
+  );
   let header = '';
   if (params.hasFirstFrame && params.hasLastFrame) {
-    header = `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the ${dur.toFixed(2)}-second mark of the target video.\n\n`;
+    let alignedDur = dur;
+    if (hasH3I2vNode) {
+      const rawFrames = Math.max(124, Math.round(dur * 24));
+      const rem = rawFrames % 17;
+      const snappedFrames = rawFrames + ((5 - rem + 17) % 17);
+      alignedDur = snappedFrames / 24;
+    }
+    header = `How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 1) aligns with the ${alignedDur.toFixed(2)}-second mark of the target video.\n\n`;
   } else if (params.hasFirstFrame) {
     header = `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.\n\n`;
   }
@@ -277,7 +287,10 @@ export function prepareComfyVideoPrompt(params: {
     ? `Natural, full-bodied room acoustics and crisp action-synchronized foley matching the visual scene: ${soundCue}. Continuous realistic environmental room tone throughout with no dead silence gaps; strictly zero human voice, zero speech, and zero narration.`
     : 'Natural, realistic environmental ambience and continuous room tone matching the visual scene, with gentle action-synchronized foley; strictly zero human voice, zero speech, and zero narration.';
 
-  return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}. Action-synchronized natural sound only; no dialogue, no voiceover, no narration, no speech, and no on-screen text; all characters keep their lips closed.\n\noverall_soundscape: ${soundscape}\n\nnon_diegetic_music: ${nonDiegeticMusic}`;
+  const allowsOpenMouthRoar = /怒吼|咆哮|呐喊|欢呼|大喊|roar|shout|scream|yell/i.test(cleanPrompt);
+  const lipRule = allowsOpenMouthRoar ? '' : '; all characters keep their lips closed';
+
+  return `${header}integrated_multimodal_description: [Shot 1] ${cleanPrompt}. Action-synchronized natural sound only; no dialogue, no voiceover, no narration, no speech, and no on-screen text${lipRule}.\n\noverall_soundscape: ${soundscape}\n\nnon_diegetic_music: ${nonDiegeticMusic}`;
 }
 
 export function injectComfyWorkflowInputs(

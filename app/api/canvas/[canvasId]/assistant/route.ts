@@ -16,6 +16,7 @@ import {
 import { resolveCodexCliPath, runCodexExecSync } from '@/lib/codex/client';
 import { runAgyImageSubagentSync } from '@/lib/local-cli/image-tasks';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
+import { getDefaultImageModelForMode } from '@/shared/lib/canvas/model-options';
 import {
   ensureCanvasOutputDirs,
   guessMimeTypeFromPath,
@@ -465,12 +466,10 @@ export async function POST(
           settings.runtimeMode === 'local-cli' || settings.videoEngine === 'comfyui'
             ? 'comfyui-video'
             : 'gflow-omni-1.2-flash';
-        const defaultImageModel =
-          settings.runtimeMode === 'local-cli'
-            ? settings.localImageProvider === 'agy'
-              ? 'agy-image'
-              : 'codex-image'
-            : 'gflow-nano-banana-3';
+        const defaultImageModel = getDefaultImageModelForMode(
+          settings.runtimeMode,
+          settings.localImageProvider
+        );
         const defaultAudioModel =
           settings.runtimeMode === 'local-cli'
             ? 'local-edge-tts'

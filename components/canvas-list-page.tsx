@@ -142,6 +142,7 @@ export function CanvasListPage({
   const [status, setStatus] = useState<GflowStatusSnapshot | null>(null);
   const [runtimeMode, setRuntimeMode] = useState<'flow' | 'hybrid-comfyui' | 'local-cli'>('flow');
   const [localCliProvider, setLocalCliProvider] = useState<'codex' | 'agy'>('codex');
+  const [localImageProvider, setLocalImageProvider] = useState<'flow' | 'codex' | 'agy'>('flow');
   const [templates, setTemplates] = useState<
     Array<{
       id: string;
@@ -170,9 +171,10 @@ export function CanvasListPage({
     const localSettings = readProviderSettingsFromLocalStorage();
     setRuntimeMode(localSettings.runtimeMode);
     setLocalCliProvider(localSettings.localCliProvider);
+    setLocalImageProvider(localSettings.localImageProvider);
     void fetchTemplates();
 
-    if (localSettings.runtimeMode !== 'local-cli') {
+    if (localSettings.runtimeMode !== 'local-cli' || localSettings.localImageProvider === 'flow') {
       void fetch('/api/gflow/status?includeCredits=0', { cache: 'no-store' })
         .then((res) => res.json())
         .then((json) => {
@@ -370,7 +372,7 @@ export function CanvasListPage({
             <h1 className="truncate text-[13px] font-semibold text-slate-900">
               Google Flow 视频工作台
             </h1>
-            {runtimeMode === 'local-cli' ? (
+            {runtimeMode === 'local-cli' && localImageProvider !== 'flow' ? (
               <span className="hidden items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 sm:inline-flex">
                 <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
                 纯本地模式 · {localCliProvider === 'codex' ? 'Codex' : 'AGY'} CLI + MiniMax H3

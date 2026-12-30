@@ -110,6 +110,7 @@ interface StudioInspectorProps {
   flowProjectId?: string | null;
   flowProjectTitle: string | null;
   runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
+  localImageProvider?: 'flow' | 'codex' | 'agy';
   onRefreshCharacters?: (syncThumbnails?: boolean) => void;
   downstreamCount?: number;
   isPipelineRunning?: boolean;
@@ -185,6 +186,7 @@ export function StudioInspector({
   flowProjectId,
   flowProjectTitle,
   runtimeMode = 'flow',
+  localImageProvider = 'flow',
   onRefreshCharacters,
   downstreamCount = 0,
   isPipelineRunning = false,
@@ -1299,7 +1301,7 @@ export function StudioInspector({
                   </div>
 
                   {!flowProjectId ? (
-                    runtimeMode === 'local-cli' ? (
+                    runtimeMode === 'local-cli' && localImageProvider !== 'flow' ? (
                       <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 text-[11px] text-emerald-900">
                         纯本地模式：角色定妆照直接由 Codex / Antigravity CLI 原生生成并保存到 <code>output/characters/</code>，无需绑定 Flow 项目。
                       </div>
@@ -2400,6 +2402,10 @@ export function StudioInspector({
                                     <SelectItem value="dissolve" className="text-xs">柔和叠化</SelectItem>
                                     <SelectItem value="fade" className="text-xs">淡入淡出</SelectItem>
                                     <SelectItem value="fadeblack" className="text-xs">黑场过渡</SelectItem>
+                                    <SelectItem value="fadewhite" className="text-xs">闪白冲击</SelectItem>
+                                    <SelectItem value="wipeleft" className="text-xs">极速甩镜</SelectItem>
+                                    <SelectItem value="slideleft" className="text-xs">疾速推切</SelectItem>
+                                    <SelectItem value="zoomin" className="text-xs">冲击拉近</SelectItem>
                                     <SelectItem value="smoothleft" className="text-xs">丝滑横推</SelectItem>
                                     <SelectItem value="none" className="text-xs">硬切（无转场）</SelectItem>
                                   </SelectContent>
@@ -2423,6 +2429,9 @@ export function StudioInspector({
                                     <SelectValue />
                                   </SelectTrigger>
                                   <SelectContent className="border-slate-200 bg-white text-slate-900">
+                                    <SelectItem value="0.15" className="text-xs">0.15 秒（冲击快切）</SelectItem>
+                                    <SelectItem value="0.18" className="text-xs">0.18 秒</SelectItem>
+                                    <SelectItem value="0.2" className="text-xs">0.2 秒</SelectItem>
                                     <SelectItem value="0.3" className="text-xs">0.3 秒</SelectItem>
                                     <SelectItem value="0.5" className="text-xs">0.5 秒</SelectItem>
                                     <SelectItem value="0.6" className="text-xs">0.6 秒（推荐）</SelectItem>
@@ -2430,6 +2439,39 @@ export function StudioInspector({
                                     <SelectItem value="1" className="text-xs">1.0 秒</SelectItem>
                                   </SelectContent>
                                 </Select>
+                              </div>
+
+                              <div className="col-span-2 space-y-1">
+                                <Label className="text-[10px] font-medium text-slate-600">
+                                  运镜节奏 / 特效
+                                </Label>
+                                <div className="grid grid-cols-3 gap-1">
+                                  {(
+                                    [
+                                      { id: 'none', label: '标准原速' },
+                                      { id: 'dynamic_action', label: '动感变速' },
+                                      { id: 'bullet_time_climax', label: '热血高潮·子弹时间' },
+                                    ] as const
+                                  ).map((preset) => {
+                                    const active = (opts.motionPreset ?? 'none') === preset.id;
+                                    return (
+                                      <button
+                                        key={preset.id}
+                                        type="button"
+                                        onClick={() =>
+                                          updateAssemble({ motionPreset: preset.id })
+                                        }
+                                        className={`rounded-md border px-1 py-1 text-[10px] font-medium transition ${
+                                          active
+                                            ? 'border-emerald-500 bg-emerald-600 text-white'
+                                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                        }`}
+                                      >
+                                        {preset.label}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
                               </div>
 
                               <div className="space-y-1">

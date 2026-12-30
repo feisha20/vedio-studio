@@ -638,10 +638,12 @@ export function getDefaultVideoModelForEngine(
 
 export function getDefaultImageModelForMode(
   runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli' | null,
-  localImageProvider?: 'codex' | 'agy' | null
+  localImageProvider?: 'flow' | 'codex' | 'agy' | null
 ): string {
   if (runtimeMode === 'local-cli') {
-    return localImageProvider === 'agy' ? 'agy-image' : 'codex-image';
+    if (localImageProvider === 'agy') return 'agy-image';
+    if (localImageProvider === 'codex') return 'codex-image';
+    return 'gflow-nano-banana-3';
   }
   return 'gflow-nano-banana-3';
 }
@@ -655,10 +657,10 @@ export function getDefaultAudioModelForMode(
 export function syncImageTextForMode(
   text: string,
   runtimeMode: 'flow' | 'hybrid-comfyui' | 'local-cli',
-  localImageProvider: 'codex' | 'agy' = 'codex'
+  localImageProvider: 'flow' | 'codex' | 'agy' = 'flow'
 ): string {
   if (!text) return text;
-  if (runtimeMode === 'local-cli') {
+  if (runtimeMode === 'local-cli' && localImageProvider !== 'flow') {
     const label = localImageProvider === 'agy' ? 'AGY 生图' : 'Codex 生图';
     return text
       .replace(/Google\s*Flow\s*[·・]?\s*Nano\s*Banana\s*3(?:\.0)?/gi, label)

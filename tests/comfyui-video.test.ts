@@ -436,6 +436,28 @@ User request:
   });
   assert.match(fl2v, /Picture 2 \(from Shot 1\) aligns with the 8\.00-second mark/);
 
+  const fl2vH3Grid = prepareComfyVideoPrompt({
+    rawPrompt: '樱木花道直冲篮下起跳',
+    workflow: {
+      '12': {
+        class_type: 'MiniMaxH3ImageToVideo',
+        inputs: { width: 1280, height: 736, length: 124 },
+      },
+    },
+    hasFirstFrame: true,
+    hasLastFrame: true,
+    durationSec: 4,
+  });
+  assert.match(fl2vH3Grid, /Picture 2 \(from Shot 1\) aligns with the 5\.17-second mark/);
+
+  const roarPrompt = prepareComfyVideoPrompt({
+    rawPrompt: '樱木花道在篮下仰天振臂怒吼庆祝，全场观众沸腾欢呼。',
+    workflow: SAMPLE_MINIMAX_H3_API_WF,
+    hasFirstFrame: true,
+  });
+  assert.match(roarPrompt, /no dialogue, no voiceover, no narration, no speech/);
+  assert.doesNotMatch(roarPrompt, /lips closed/);
+
   const dialogue = prepareComfyVideoPrompt({
     rawPrompt: '女生微笑说 <d>[Chinese] 你好</d>',
     workflow: SAMPLE_MINIMAX_H3_API_WF,

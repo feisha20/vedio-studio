@@ -69,7 +69,9 @@ import {
 } from '@/shared/lib/canvas/agent-actions';
 import { buildCharacterTurnaroundPrompt } from '@/shared/lib/canvas/execution';
 import {
+  getDefaultImageModelForMode,
   normalizeCanvasVideoSettingsForModel,
+  syncImageTextForMode,
   syncVideoTextForEngine,
 } from '@/shared/lib/canvas/model-options';
 import {
@@ -254,7 +256,7 @@ function StudioWorkspaceInner({
   const videoEngineRef = useRef<'gflow' | 'comfyui'>('gflow');
   const [runtimeMode, setRuntimeMode] = useState<'flow' | 'hybrid-comfyui' | 'local-cli'>('flow');
   const [localCliProvider, setLocalCliProvider] = useState<'codex' | 'agy'>('codex');
-  const [localImageProvider, setLocalImageProvider] = useState<'codex' | 'agy'>('codex');
+  const [localImageProvider, setLocalImageProvider] = useState<'flow' | 'codex' | 'agy'>('flow');
   const [comfyuiQualityMode, setComfyuiQualityMode] = useState<'turbo' | 'high'>('turbo');
   const [outputFolder, setOutputFolder] = useState<string | null>(
     initialCanvas.outputFolder || null
@@ -400,7 +402,11 @@ function StudioWorkspaceInner({
         if (s.localCliProvider === 'codex' || s.localCliProvider === 'agy') {
           setLocalCliProvider(s.localCliProvider);
         }
-        if (s.localImageProvider === 'codex' || s.localImageProvider === 'agy') {
+        if (
+          s.localImageProvider === 'flow' ||
+          s.localImageProvider === 'codex' ||
+          s.localImageProvider === 'agy'
+        ) {
           setLocalImageProvider(s.localImageProvider);
         }
         setComfyuiQualityMode(s.comfyuiQualityMode === 'high' ? 'high' : 'turbo');
@@ -753,8 +759,9 @@ function StudioWorkspaceInner({
       computePipelineExecutionPlan(toSerializableGraph(rawNodes, rawEdges), {
         mode: 'pending',
         runtimeMode,
+        localImageProvider,
       }),
-    [rawEdges, rawNodes, runtimeMode]
+    [localImageProvider, rawEdges, rawNodes, runtimeMode]
   );
 
   const hasComfyVideoNode = useMemo(
@@ -1442,6 +1449,7 @@ function StudioWorkspaceInner({
         mode,
         startNodeId: startNodeId || null,
         runtimeMode,
+        localImageProvider,
       });
       if (plan.hasCycle) {
         toast.error('画布存在循环连线，请先解除环路再顺跑');
@@ -2045,17 +2053,25 @@ function StudioWorkspaceInner({
               }),
             })
           : type === 'image' && runtimeMode === 'local-cli'
-            ? normalizeCanvasNodeData(type, {
-                ...baseData,
-                title:
-                  localImageProvider === 'agy' ? '关键帧 · AGY 生图' : '关键帧 · Codex 生图',
-                subtitle:
-                  localImageProvider === 'agy'
-                    ? 'Antigravity CLI · Nano Banana'
-                    : 'Codex CLI · image_gen',
-                model: localImageProvider === 'agy' ? 'agy-image' : 'codex-image',
-                costCredits: 0,
-              })
+            ? localImageProvider === 'flow'
+              ? normalizeCanvasNodeData(type, {
+                  ...baseData,
+                  title: '关键帧 · Nano Banana 3',
+                  subtitle: 'Flow MCP · Nano Banana 3',
+                  model: 'gflow-nano-banana-3',
+                  costCredits: 0,
+                })
+              : normalizeCanvasNodeData(type, {
+                  ...baseData,
+                  title:
+                    localImageProvider === 'agy' ? '关键帧 · AGY 生图' : '关键帧 · Codex 生图',
+                  subtitle:
+                    localImageProvider === 'agy'
+                      ? 'Antigravity CLI · Nano Banana'
+                      : 'Codex CLI · image_gen',
+                  model: localImageProvider === 'agy' ? 'agy-image' : 'codex-image',
+                  costCredits: 0,
+                })
             : type === 'audio' && runtimeMode === 'local-cli'
               ? normalizeCanvasNodeData(type, {
                   ...baseData,
@@ -2100,7 +2116,7 @@ function StudioWorkspaceInner({
   }, [initialCanvas.id]);
 
   const handleApplyLocalCliToCanvas = useCallback(() => {
-    const targetImgModel = localImageProvider === 'agy' ? 'agy-image' : 'codex-image';
+    const targetImgModel = getDefaultImageModelForMode('local-cli', localImageProvider);
     let changed = 0;
     pushHistory();
     setRawNodes((prev) =>
@@ -2112,6 +2128,7 @@ function StudioWorkspaceInner({
             ...node,
             data: normalizeCanvasNodeData('image', {
               ...(node.data || {}),
+              title: syncImageTextForMode(d.title, 'local-cli', localImageProvider),
               model: targetImgModel,
               costCredits: 0,
             }),
@@ -2151,9 +2168,17 @@ function StudioWorkspaceInner({
     );
     if (changed > 0) {
       scheduleSave();
-      toast.success(`已将 ${changed} 个节点切换为纯本地 CLI + MiniMax H3`);
+      toast.success(
+        localImageProvider === 'flow'
+          ? `已将 ${changed} 个节点切换为 Flow MCP 生图 + MiniMax H3`
+          : `已将 ${changed} 个节点切换为纯本地 CLI + MiniMax H3`
+      );
     } else {
-      toast.info('当前画布所有节点已是纯本地配置');
+      toast.info(
+        localImageProvider === 'flow'
+          ? '当前画布所有节点已是 Flow MCP 生图 + MiniMax H3 配置'
+          : '当前画布所有节点已是纯本地配置'
+      );
     }
   }, [localImageProvider, pushHistory, scheduleSave]);
 
@@ -3087,6 +3112,7 @@ function StudioWorkspaceInner({
             flowProjectId={flowProjectId}
             flowProjectTitle={flowProjectTitle}
             runtimeMode={runtimeMode}
+            localImageProvider={localImageProvider}
             onRefreshCharacters={(syncThumbnails) =>
               setCharRefreshReq((r) => ({
                 seq: r.seq + 1,

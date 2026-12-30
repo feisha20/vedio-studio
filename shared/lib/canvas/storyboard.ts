@@ -368,7 +368,7 @@ export function buildStoryboardCanvasSubgraph(
     includeCharacters?: boolean;
     includeVoiceover?: boolean;
     runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
-    localImageProvider?: 'codex' | 'agy';
+    localImageProvider?: 'flow' | 'codex' | 'agy';
     directorSpec?: Partial<CanvasDirectorSpec>;
     idPrefix?: string;
   } = {}
@@ -377,7 +377,7 @@ export function buildStoryboardCanvasSubgraph(
   const isLocalCli = options.runtimeMode === 'local-cli';
   const effectiveImageModel =
     plan.imageModel ||
-    (isLocalCli
+    (isLocalCli && options.localImageProvider && options.localImageProvider !== 'flow'
       ? options.localImageProvider === 'agy'
         ? 'agy-image'
         : 'codex-image'

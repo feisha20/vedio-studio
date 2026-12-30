@@ -1,6 +1,7 @@
 import type { GflowBrowserVisibility, GflowTransportMode } from '@/lib/types';
 import type {
   CanvasAssembleMixPreset,
+  CanvasAssembleMotionPreset,
   CanvasAssembleSubtitleStyle,
   CanvasAssembleTransition,
   CanvasAssembleVoiceoverSync,
@@ -141,6 +142,7 @@ export interface GflowVideoRequest {
   mixPreset?: CanvasAssembleMixPreset;
   transition?: CanvasAssembleTransition;
   transitionDuration?: number;
+  motionPreset?: CanvasAssembleMotionPreset;
   voiceoverSync?: CanvasAssembleVoiceoverSync;
   voiceoverText?: string | null;
   voiceoverVoice?: string | null;

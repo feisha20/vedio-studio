@@ -96,7 +96,7 @@ interface StudioTopbarProps {
   videoEngine?: 'gflow' | 'comfyui';
   runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
   localCliProvider?: 'codex' | 'agy';
-  localImageProvider?: 'codex' | 'agy';
+  localImageProvider?: 'flow' | 'codex' | 'agy';
   outputFolder?: string | null;
   comfyuiQualityMode?: 'turbo' | 'high';
   onOpenOutputFolder?: () => void;
@@ -161,7 +161,7 @@ export function StudioTopbar({
   videoEngine = 'gflow',
   runtimeMode = 'flow',
   localCliProvider = 'codex',
-  localImageProvider = 'codex',
+  localImageProvider = 'flow',
   comfyuiQualityMode = 'turbo',
   outputFolder,
   onOpenOutputFolder,
@@ -350,12 +350,19 @@ export function StudioTopbar({
   );
 
   useEffect(() => {
+    if (runtimeMode === 'local-cli' && localImageProvider !== 'flow') return;
+    if (didInitFetchRef.current && runtimeMode === 'local-cli') {
+      if (!status) {
+        void fetchStatus(false, false);
+        void fetchProjects();
+      }
+      return;
+    }
     if (didInitFetchRef.current) return;
     didInitFetchRef.current = true;
-    if (runtimeMode === 'local-cli') return;
     void fetchStatus(false, false);
     void fetchProjects();
-  }, [fetchProjects, fetchStatus, runtimeMode]);
+  }, [fetchProjects, fetchStatus, localImageProvider, runtimeMode, status]);
 
   useEffect(() => {
     if (!flowProjectId) return;
@@ -695,8 +702,8 @@ export function StudioTopbar({
           </div>
         </div>
 
-        {/* Center: Local CLI Pill OR Unified Google Flow Pill */}
-        {runtimeMode === 'local-cli' ? (
+        {/* Center: Pure Local CLI Pill OR Unified Flow / Hybrid Pill */}
+        {runtimeMode === 'local-cli' && localImageProvider !== 'flow' ? (
           <div className="flex shrink-0 items-center rounded-md border border-emerald-200 bg-emerald-50/80 p-0.5 text-xs">
             <button
               type="button"
@@ -705,7 +712,7 @@ export function StudioTopbar({
               className="inline-flex h-6 items-center gap-1.5 rounded-[5px] px-2 text-xs font-semibold text-emerald-800 transition hover:bg-white"
             >
               <span className="size-1.5 rounded-full bg-emerald-500" aria-hidden="true" />
-              纯本地 · {localCliProvider === 'codex' ? 'Codex' : 'AGY'} / {localImageProvider === 'codex' ? 'Codex生图' : 'AGY生图'}
+              纯本地 · {localCliProvider === 'codex' ? 'Codex' : 'AGY'} / {localImageProvider === 'agy' ? 'AGY生图' : 'Codex生图'}
             </button>
             <span className="mx-0.5 h-3.5 w-px bg-emerald-200" aria-hidden="true" />
             <button
@@ -760,19 +767,32 @@ export function StudioTopbar({
             )}
           </button>
 
-          {videoEngine === 'comfyui' ? (
+          {runtimeMode === 'local-cli' || videoEngine === 'comfyui' ? (
             <>
               <span className="mx-0.5 h-3.5 w-px bg-slate-200" aria-hidden="true" />
               <button
                 type="button"
-                title="当前为混跑模式（Flow 生图 + ComfyUI 隧道视频）。点击打开设置"
+                title={
+                  runtimeMode === 'local-cli'
+                    ? '当前为 CLI + Flow MCP 生图 + MiniMax H3 混跑模式。点击打开设置'
+                    : '当前为混跑模式（Flow 生图 + ComfyUI 隧道视频）。点击打开设置'
+                }
                 onClick={() => setIsSettingsOpen(true)}
                 className="inline-flex h-6 items-center gap-1 rounded-[5px] bg-cyan-50 px-1.5 text-[11px] font-medium text-cyan-800 transition hover:bg-cyan-100"
               >
                 <span className="size-1.5 rounded-full bg-cyan-500" aria-hidden="true" />
-                ComfyUI 视频
+                {comfyuiQualityMode === 'high' ? 'MiniMax H3 · 20步高精' : 'MiniMax H3'}
               </button>
-              {onSwitchCanvasVideoEngine ? (
+              {runtimeMode === 'local-cli' && onApplyLocalCliToCanvas ? (
+                <button
+                  type="button"
+                  title="把当前画布内图片切为 Flow MCP（Nano Banana 3）、视频切为 MiniMax H3、音频切为本地 Edge TTS"
+                  onClick={onApplyLocalCliToCanvas}
+                  className="inline-flex h-6 items-center rounded-[5px] px-1.5 text-[10px] font-medium text-emerald-700 transition hover:bg-white"
+                >
+                  套用画布
+                </button>
+              ) : onSwitchCanvasVideoEngine ? (
                 <button
                   type="button"
                   title="把当前画布内所有 AI 视频节点一键切换为 ComfyUI 视频"
@@ -823,6 +843,21 @@ export function StudioTopbar({
               </span>
             ) : null}
           </button>
+
+          {runtimeMode === 'local-cli' ? (
+            <>
+              <span className="mx-0.5 h-3.5 w-px bg-slate-200" aria-hidden="true" />
+              <button
+                type="button"
+                onClick={() => onOpenOutputFolder?.()}
+                title={`在访达中打开产物目录：output/${outputFolder || ''}`}
+                className="inline-flex h-6 max-w-[140px] items-center gap-1 rounded-[5px] px-2 text-[11px] font-medium text-slate-700 transition hover:bg-white hover:text-emerald-800"
+              >
+                <FolderKanban className="size-3 shrink-0 text-emerald-600" aria-hidden="true" />
+                <span className="truncate">output/{outputFolder || '作品目录'}</span>
+              </button>
+            </>
+          ) : null}
         </div>
         )}
 

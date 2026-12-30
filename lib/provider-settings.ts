@@ -5,7 +5,7 @@ import type { ProviderSettings } from '@/lib/types';
 export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
   runtimeMode: 'flow',
   localCliProvider: 'codex',
-  localImageProvider: 'codex',
+  localImageProvider: 'flow',
   outputDirRoot: '',
 
   gflowTransport: 'auto',
@@ -58,7 +58,7 @@ export const DEFAULT_PROVIDER_SETTINGS: ProviderSettings = {
 const baseSchema = z.object({
   runtimeMode: z.enum(['flow', 'hybrid-comfyui', 'local-cli']),
   localCliProvider: z.enum(['codex', 'agy']),
-  localImageProvider: z.enum(['codex', 'agy']),
+  localImageProvider: z.enum(['flow', 'codex', 'agy']),
   outputDirRoot: z.string(),
 
   gflowTransport: z.enum(['auto', 'flow-mcp', 'mcp', 'cli']),
@@ -304,7 +304,9 @@ export function normalizeProviderSettings(
   const localCliProvider: ProviderSettings['localCliProvider'] =
     input.localCliProvider === 'agy' ? 'agy' : 'codex';
   const localImageProvider: ProviderSettings['localImageProvider'] =
-    input.localImageProvider === 'agy' ? 'agy' : 'codex';
+    input.localImageProvider === 'codex' || input.localImageProvider === 'agy'
+      ? input.localImageProvider
+      : 'flow';
 
   const gflowBrowserVisibility =
     input.gflowBrowserVisibility === 'headless' ||

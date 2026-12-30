@@ -5,6 +5,7 @@ import {
 } from '@/lib/agy/client';
 import { resolveCodexCliPath, runCodexExecSync } from '@/lib/codex/client';
 import { readProviderSettingsFromCookie } from '@/lib/provider-settings-cookie';
+import { getDefaultImageModelForMode } from '@/shared/lib/canvas/model-options';
 import {
   buildStoryboardSystemPrompt,
   parseStoryboardPlanJson,
@@ -58,11 +59,10 @@ export async function POST(request: Request) {
       isLocalCli || settings.videoEngine === 'comfyui'
         ? 'comfyui-video'
         : 'gflow-omni-1.2-flash';
-    const defaultImageModel = isLocalCli
-      ? settings.localImageProvider === 'agy'
-        ? 'agy-image'
-        : 'codex-image'
-      : undefined;
+    const defaultImageModel =
+      isLocalCli && settings.localImageProvider !== 'flow'
+        ? getDefaultImageModelForMode(settings.runtimeMode, settings.localImageProvider)
+        : undefined;
     const defaultAudioModel = isLocalCli ? 'local-edge-tts' : undefined;
     const videoModel = String(body.videoModel || defaultVideoModel).trim();
     const voice = String(body.voice || 'zh-CN-YunjianNeural').trim();

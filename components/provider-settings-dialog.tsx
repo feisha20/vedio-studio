@@ -185,14 +185,20 @@ function GflowSettingsFields({
               混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
             </SelectItem>
             <SelectItem value="local-cli" className="text-xs">
-              纯本地模式：Codex / Antigravity CLI（AI+生图）+ MiniMax H3（零 Flow）
+              自由创作混跑：Codex / Antigravity CLI（AI 导演）+ Flow MCP 生图 + MiniMax H3
             </SelectItem>
           </SelectContent>
         </Select>
         {settings.runtimeMode === 'local-cli' ? (
-          <p className="text-[10px] leading-4 text-emerald-800">
-            当前为纯本地模式：<strong>不依赖 Google Flow</strong>。AI 导演、生图与角色定妆全走 Codex / Antigravity CLI，配音走本地 Edge TTS，视频走 ComfyUI MiniMax H3，产物按画布名称分目录保存在 <code>output/</code>。
-          </p>
+          settings.localImageProvider === 'flow' ? (
+            <p className="text-[10px] leading-4 text-emerald-800">
+              当前为混跑创作模式：<strong>AI 导演走 Codex / Antigravity CLI，生图与角色走 Google Flow MCP（稳定推荐）</strong>，配音与拼接走本地，视频走 ComfyUI MiniMax H3，产物自动按画布分目录保存在 <code>output/</code>。
+            </p>
+          ) : (
+            <p className="text-[10px] leading-4 text-emerald-800">
+              当前为纯本地模式：<strong>不依赖 Google Flow</strong>。AI 导演、生图与角色定妆全走 Codex / Antigravity CLI，配音走本地 Edge TTS，视频走 ComfyUI MiniMax H3，产物按画布名称分目录保存在 <code>output/</code>。
+            </p>
+          )
         ) : null}
       </div>
 
@@ -567,7 +573,7 @@ function LocalCliModeSettingsCard({
 
         <div className="grid gap-1">
           <Label htmlFor="set-local-img-provider" className="text-[11px] font-medium text-slate-700">
-            默认本地生图引擎
+            生图与角色引擎
           </Label>
           <Select
             value={settings.localImageProvider}
@@ -579,8 +585,9 @@ function LocalCliModeSettingsCard({
               <SelectValue />
             </SelectTrigger>
             <SelectContent className="border-slate-200 bg-white text-slate-900">
-              <SelectItem value="codex" className="text-xs">Codex 原生生图（image_gen）</SelectItem>
-              <SelectItem value="agy" className="text-xs">Antigravity 原生生图（Nano Banana）</SelectItem>
+              <SelectItem value="flow" className="text-xs">Google Flow MCP 生图（推荐 · 稳定 · 支持角色库）</SelectItem>
+              <SelectItem value="codex" className="text-xs">Codex 原生生图（image_gen · 免 Flow）</SelectItem>
+              <SelectItem value="agy" className="text-xs">Antigravity 原生生图（Nano Banana · 免 Flow）</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -1641,7 +1648,7 @@ export function ProviderSettingsDialog({
                       混跑模式：Flow 生图 + ComfyUI 隧道视频（MiniMax H3）
                     </SelectItem>
                     <SelectItem value="local-cli" className="text-xs">
-                      纯本地模式：Codex / Antigravity CLI（AI+生图）+ MiniMax H3（零 Flow）
+                      自由创作混跑：Codex / Antigravity CLI（AI 导演）+ Flow MCP 生图 + MiniMax H3
                     </SelectItem>
                   </SelectContent>
                 </Select>

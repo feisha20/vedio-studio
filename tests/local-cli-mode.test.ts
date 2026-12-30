@@ -73,10 +73,19 @@ test('output directory helpers sanitize Chinese names, build paths, resolve URLs
   );
 });
 
-test('normalizeProviderSettings supports local-cli runtimeMode, legacy migration, and keeps cookie compact', () => {
+test('normalizeProviderSettings supports local-cli runtimeMode, flow default image provider, legacy migration, and keeps cookie compact', () => {
+  assert.equal(DEFAULT_PROVIDER_SETTINGS.localImageProvider, 'flow');
   const legacyComfy = normalizeProviderSettings({ videoEngine: 'comfyui' });
   assert.equal(legacyComfy.runtimeMode, 'hybrid-comfyui');
   assert.equal(legacyComfy.videoEngine, 'comfyui');
+  assert.equal(legacyComfy.localImageProvider, 'flow');
+
+  const localCliFlow = normalizeProviderSettings({
+    runtimeMode: 'local-cli',
+    localCliProvider: 'codex',
+  });
+  assert.equal(localCliFlow.localImageProvider, 'flow');
+  assert.equal(validateProviderSettings(localCliFlow).success, true);
 
   const localCli = normalizeProviderSettings({
     runtimeMode: 'local-cli',
@@ -185,7 +194,10 @@ test('local-cli pipeline lane assigns CLI images, characters, and TTS to local l
     ],
   };
 
-  const plan = computePipelineExecutionPlan(graph, { runtimeMode: 'local-cli' });
+  const plan = computePipelineExecutionPlan(graph, {
+    runtimeMode: 'local-cli',
+    localImageProvider: 'codex',
+  });
   assert.equal(plan.estimatedMaxCredits, 0);
   const byId = new Map(plan.items.map((it) => [it.nodeId, it]));
   assert.equal(byId.get('ch-1')?.executionLane, 'local');
@@ -193,17 +205,66 @@ test('local-cli pipeline lane assigns CLI images, characters, and TTS to local l
   assert.equal(byId.get('im-1')?.isFlowImage, false);
   assert.equal(byId.get('au-1')?.executionLane, 'local');
   assert.equal(byId.get('vd-1')?.executionLane, 'comfyui');
+
+  // With localImageProvider='flow', characters and Flow images stay on the Flow lane
+  const flowImgGraph: SerializedCanvasGraph = {
+    version: 1,
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [
+      { id: 'ch-1', type: 'character', position: { x: 0, y: 0 }, data: { title: '@樱木', characterMode: 'create', prompt: '红发高中生' } },
+      { id: 'im-1', type: 'image', position: { x: 200, y: 0 }, data: { title: '关键帧1', model: 'gflow-nano-banana-3', prompt: '球馆运球' } },
+      { id: 'vd-1', type: 'video', position: { x: 400, y: 0 }, data: { title: '视频1', model: 'comfyui-video', prompt: '跟拍' } },
+      { id: 'au-1', type: 'audio', position: { x: 400, y: 200 }, data: { title: '旁白', model: 'local-edge-tts', prompt: '你好' } },
+    ],
+    edges: [
+      { id: 'e1', source: 'ch-1', target: 'im-1' },
+      { id: 'e2', source: 'im-1', target: 'vd-1' },
+    ],
+  };
+  const flowPlan = computePipelineExecutionPlan(flowImgGraph, {
+    runtimeMode: 'local-cli',
+    localImageProvider: 'flow',
+  });
+  const fById = new Map(flowPlan.items.map((it) => [it.nodeId, it]));
+  assert.equal(fById.get('ch-1')?.executionLane, 'flow');
+  assert.equal(fById.get('im-1')?.executionLane, 'flow');
+  assert.equal(fById.get('im-1')?.isFlowImage, true);
+  assert.equal(fById.get('au-1')?.executionLane, 'local');
+  assert.equal(fById.get('vd-1')?.executionLane, 'comfyui');
 });
 
-test('local-cli templates, model helpers, and autonomous agent media hydration produce zero Flow models', () => {
+test('local-cli templates, model helpers, and autonomous agent media hydration produce zero Flow models when using CLI images and preserve Flow when using flow provider', () => {
+  assert.equal(getDefaultImageModelForMode('local-cli', 'flow'), 'gflow-nano-banana-3');
   assert.equal(getDefaultImageModelForMode('local-cli', 'codex'), 'codex-image');
   assert.equal(getDefaultImageModelForMode('local-cli', 'agy'), 'agy-image');
   assert.equal(getDefaultAudioModelForMode('local-cli'), 'local-edge-tts');
   assert.equal(syncImageTextForMode('首帧关键画（Nano Banana 3）', 'local-cli', 'codex'), '首帧关键画（Codex 生图）');
+  assert.equal(syncImageTextForMode('首帧关键画（AGY 生图）', 'local-cli', 'flow'), '首帧关键画（Nano Banana 3）');
   assert.deepEqual(
     normalizeCanvasImageSettingsForModel({ model: 'codex-image', resolution: '4K', aspectRatio: '21:9' }),
     { resolution: '1K', aspectRatio: '16:9' }
   );
+
+  const flowSummaries = listCanvasTemplateSummaries('comfyui', 'local-cli', 'flow');
+  assert.match(flowSummaries.find((s) => s.id === 'storyboard-film')?.nameZh || '', /Flow MCP/);
+  assert.equal(flowSummaries.find((s) => s.id === 'storyboard-film')?.badge, 'CLI+Flow+H3');
+
+  const flowGraph = buildCanvasTemplateGraph('storyboard-film', 'comfyui', 'local-cli', 'flow');
+  assert.ok(flowGraph);
+  for (const n of flowGraph.nodes) {
+    if (n.type === 'image') assert.equal(n.data?.model, 'gflow-nano-banana-3');
+    if (n.type === 'audio') assert.equal(n.data?.model, 'local-edge-tts');
+    if (n.type === 'video' && n.data?.referenceMode !== 'video_assemble') {
+      assert.equal(n.data?.model, 'comfyui-video');
+    }
+  }
+
+  const flowAgentApplied = applyCanvasAgentActions(
+    { version: 1, nodes: [], edges: [], viewport: { x: 0, y: 0, zoom: 1 } },
+    [{ type: 'add_node', nodeType: 'image', title: '分镜1', prompt: '灌篮' }],
+    { runtimeMode: 'local-cli', localImageProvider: 'flow' }
+  );
+  assert.equal(flowAgentApplied.graph.nodes[0]?.data?.model, 'gflow-nano-banana-3');
 
   const summaries = listCanvasTemplateSummaries('comfyui', 'local-cli', 'codex');
   assert.match(summaries.find((s) => s.id === 'storyboard-film')?.nameZh || '', /Codex CLI/);

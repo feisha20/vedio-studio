@@ -736,6 +736,7 @@ export function enqueueCliJob(
               subtitleStyle: muteVoiceover ? 'none' : (req.subtitleStyle ?? 'cinema'),
               transition,
               transitionDuration,
+              motionPreset: req.motionPreset ?? 'none',
               clipVolume: req.clipVolume,
               musicVolume: req.musicVolume,
               duck: req.duck,

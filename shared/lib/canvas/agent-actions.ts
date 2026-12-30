@@ -315,7 +315,7 @@ export function buildCanvasAgentPrompt({
   canvasContext,
   defaultVideoEngine = 'gflow',
   runtimeMode,
-  localImageProvider = 'codex',
+  localImageProvider = 'flow',
   creativeMode = 'fast',
   outputDirAbs,
   attachments = [],
@@ -325,7 +325,7 @@ export function buildCanvasAgentPrompt({
   canvasContext: string;
   defaultVideoEngine?: 'gflow' | 'comfyui';
   runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
-  localImageProvider?: 'codex' | 'agy';
+  localImageProvider?: 'flow' | 'codex' | 'agy';
   creativeMode?: 'fast' | 'autonomous';
   outputDirAbs?: string;
   attachments?: Array<{
@@ -337,11 +337,12 @@ export function buildCanvasAgentPrompt({
   }>;
 }): string {
   const isLocalCli = runtimeMode === 'local-cli';
+  const useLocalCliImage = isLocalCli && localImageProvider !== 'flow';
   const defaultVideoModel =
     isLocalCli || defaultVideoEngine === 'comfyui'
       ? 'comfyui-video'
       : 'gflow-omni-1.2-flash';
-  const defaultImageModel = isLocalCli
+  const defaultImageModel = useLocalCliImage
     ? localImageProvider === 'agy'
       ? 'agy-image'
       : 'codex-image'
@@ -349,7 +350,8 @@ export function buildCanvasAgentPrompt({
   const defaultAudioModel = isLocalCli ? 'local-edge-tts' : 'gflow-edge-tts';
   const autonomousHint =
     creativeMode === 'autonomous' && outputDirAbs
-      ? `
+      ? useLocalCliImage
+        ? `
 【自由发挥 · 自主创作模式已开启】
 - 你可以像真正的全能视频导演一样自由发挥创意、设计角色、撰写分镜、并直接动手调用本地工具完成创作！
 - 产物专属目录：\`${outputDirAbs}\`（已建好 \`characters/\`、\`images/\`、\`videos/\`、\`audio/\`、\`final/\`、\`agent/\` 子目录）。
@@ -359,6 +361,12 @@ export function buildCanvasAgentPrompt({
   - 严禁用 SVG/HTML/Canvas 手绘占位图，也不要调用 Google Flow MCP（\`flow_*\`）。
 - 若你生成了图片/角色定妆照/音频/视频文件，可在对应 \`add_node\` 或 \`update_node\` 动作里直接填入绝对路径字段 \`imagePath\`、\`avatarPath\`、\`audioPath\` 或 \`videoPath\`，系统会自动把产物挂载到画布节点上！
 - 任何创作脚本/设定文档也可同步保存到 \`${outputDirAbs}/agent/\`。`
+        : `
+【自由发挥 · 混跑模式已开启（CLI 导演 + Flow MCP 生图 + MiniMax H3）】
+- 你可以像真正的全能视频导演一样自由发挥创意、设计角色、撰写分镜并实时铺开完整画布！
+- 当前生图与角色引擎已接入 **Google Flow MCP（\`gflow-nano-banana-3\`）**：请优先在画布上铺设 \`character\` 角色节点与 \`gflow-nano-banana-3\` 关键帧图片节点（配合 \`comfyui-video\` MiniMax H3 视频与 \`local-edge-tts\` 配音），由 Flow MCP 稳定出图并自动归档至 \`${outputDirAbs}\`。
+- 不要强行使用 Codex/AGY CLI 自己生图，也严禁用 SVG/HTML/Canvas 手绘占位图。
+- 任何创作脚本/设定文档可同步保存到 \`${outputDirAbs}/agent/\`。`
       : '';
   const attachmentsBlock =
     attachments.length > 0
@@ -874,7 +882,7 @@ export function applyCanvasAgentActions(
     existingCharacters?: GflowCharacter[];
     defaultVideoEngine?: 'gflow' | 'comfyui';
     runtimeMode?: 'flow' | 'hybrid-comfyui' | 'local-cli';
-    localImageProvider?: 'codex' | 'agy';
+    localImageProvider?: 'flow' | 'codex' | 'agy';
   } = {}
 ): CanvasAgentApplyResult {
   let nodes = structuredClone(graph.nodes || []);
@@ -1008,6 +1016,7 @@ export function applyCanvasAgentActions(
       const useLocalImgDefault =
         action.nodeType === 'image' &&
         ctx.runtimeMode === 'local-cli' &&
+        ctx.localImageProvider !== 'flow' &&
         (!action.model || action.model.startsWith('gflow-'));
       const useLocalAudioDefault =
         action.nodeType === 'audio' &&

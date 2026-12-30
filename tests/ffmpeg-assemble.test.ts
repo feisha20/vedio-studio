@@ -9,9 +9,12 @@ import { promisify } from 'node:util';
 import {
   assembleVideosWithFfmpeg,
   buildAssSubtitles,
+  buildAtempoChain,
   computeShotTimeline,
   splitNarrationAcrossShots,
 } from '../lib/gflow/ffmpeg-assemble';
+import { normalizeCanvasAssembleOptions } from '../shared/lib/canvas/types';
+import { mergeCharacterEntityRefs } from '../shared/services/canvas/local-canvas-runner';
 
 const execFileAsync = promisify(execFile);
 
@@ -166,6 +169,83 @@ test('assembleVideosWithFfmpeg supports dissolve xfade, aligned voiceLines, cine
     assert.equal(res.subtitlesCount, 2);
     // 3 + 3 - 0.6 + 0.4 = 5.8s
     assert.ok(res.durationSec >= 5.5 && res.durationSec <= 6.2, `unexpected duration ${res.durationSec}`);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('buildAtempoChain keeps every stage inside [0.5, 2.0] with exact composite speed', () => {
+  for (const speed of [0.22, 0.45, 0.88, 1.0, 1.32, 2.4, 3.5]) {
+    const chain = buildAtempoChain(speed);
+    const factors = chain.split(',').map((seg) => {
+      const m = seg.match(/^atempo=([0-9.]+)$/);
+      assert.ok(m, `invalid atempo segment: ${seg}`);
+      const val = Number(m[1]);
+      assert.ok(val >= 0.5 && val <= 2.0, `atempo out of range [0.5,2.0]: ${val}`);
+      return val;
+    });
+    const product = factors.reduce((a, b) => a * b, 1);
+    assert.ok(Math.abs(product - speed) < 0.02, `speed ${speed} != product ${product}`);
+  }
+});
+
+test('normalizeCanvasAssembleOptions supports action transitions, fast durations, and bullet-time preset', () => {
+  const opts = normalizeCanvasAssembleOptions({
+    transition: 'fadewhite',
+    transitionDuration: 0.15,
+    motionPreset: 'bullet_time_climax',
+  });
+  assert.equal(opts.transition, 'fadewhite');
+  assert.equal(opts.transitionDuration, 0.15);
+  assert.equal(opts.motionPreset, 'bullet_time_climax');
+
+  for (const tr of ['wipeleft', 'slideleft', 'zoomin'] as const) {
+    assert.equal(normalizeCanvasAssembleOptions({ transition: tr }).transition, tr);
+  }
+});
+
+test('mergeCharacterEntityRefs ignores synthetic local:* ids while keeping real Flow entity ids', () => {
+  const merged = mergeCharacterEntityRefs({
+    connectedCharacters: [
+      { nodeId: 'ch-1', characterName: '樱木花道', entityId: 'local:樱木花道', avatarUrl: '/api/media/output/a.png', avatarLocalPath: '/tmp/a.png' },
+      { nodeId: 'ch-2', characterName: '流川枫', entityId: 'ent-real-123', avatarUrl: null, avatarLocalPath: null },
+    ],
+    prompt: '@樱木花道 暴扣',
+    projectCharacters: [],
+  });
+  assert.deepEqual(merged.referenceEntities, ['ent-real-123']);
+  assert.deepEqual(merged.referenceEntityNames, ['流川枫']);
+});
+
+test('assembleVideosWithFfmpeg runs bullet_time_climax + fadewhite end-to-end without SAR or filter errors', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vs-ffmpeg-bt-'));
+  try {
+    const clips = [path.join(dir, 'c1.mp4'), path.join(dir, 'c2.mp4'), path.join(dir, 'c3.mp4')];
+    for (let i = 0; i < clips.length; i++) {
+      await execFileAsync('ffmpeg', [
+        '-y',
+        '-f', 'lavfi', '-i', `testsrc2=size=640x360:rate=24:duration=2`,
+        '-f', 'lavfi', '-i', `sine=frequency=${220 + i * 110}:duration=2`,
+        '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac',
+        clips[i],
+      ]);
+    }
+    const out = path.join(dir, 'bt_master.mp4');
+    const res = await assembleVideosWithFfmpeg({
+      clips,
+      outFile: out,
+      transition: 'fadewhite',
+      transitionDuration: 0.18,
+      motionPreset: 'bullet_time_climax',
+      clipVolume: 1,
+      normalizeLoudness: true,
+      removeWatermark: false,
+      endHoldSec: 0.3,
+    });
+    assert.ok(res.bytes > 0);
+    assert.equal(res.width, 640);
+    assert.equal(res.height, 360);
+    assert.ok(res.durationSec >= 4.5, `unexpected duration ${res.durationSec}`);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

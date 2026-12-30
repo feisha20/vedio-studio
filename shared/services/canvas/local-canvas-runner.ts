@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -385,11 +385,31 @@ function buildGflowJobPayload({
     const ext = '.png';
     const rel = `generated/${canvasId}/${runId}${ext}`;
     const safe = resolveSafeLocalMediaPath(rel);
-    const refImgs = [
+    const rawImgRefs = [
       ...descriptor.inputs.imageInputs,
       ...descriptor.inputs.styleReferenceInputs,
       ...descriptor.inputs.omniReferenceInputs,
-    ].map((item) => resolveUpstreamInputRef(item, settings.outputDirRoot));
+    ]
+      .map((item) => resolveUpstreamInputRef(item, settings.outputDirRoot))
+      .filter(Boolean);
+    const localCharRefs: string[] = [];
+    for (const ch of descriptor.inputs.characterInputs) {
+      const eid = ch.entityId?.trim() || '';
+      if (!eid || eid.startsWith('local:')) {
+        const charPath =
+          ch.avatarLocalPath ||
+          (ch.avatarUrl
+            ? resolveLocalMediaPathFromUrl(ch.avatarUrl, settings.outputDirRoot)
+            : null);
+        if (charPath && existsSync(charPath)) {
+          localCharRefs.push(charPath);
+        }
+      }
+    }
+    const refImgs =
+      localCharRefs.length > 0
+        ? selectBalancedImageReferences(rawImgRefs, localCharRefs, 3)
+        : rawImgRefs;
 
     const rawRes = String(nodeData.resolution || '').toLowerCase();
     const isAgentCentricComposer =
@@ -493,15 +513,15 @@ function buildGflowJobPayload({
       audioItems.find((a) => Boolean(a.prompt?.trim())) ||
       audioItems[0] ||
       null;
-    voiceoverRef = !dialogueMode && voItem ? resolveUpstreamInputRef(voItem) : null;
+    voiceoverRef = !dialogueMode && voItem ? resolveUpstreamInputRef(voItem, settings.outputDirRoot) : null;
     if (assembleOpts.musicUrl) {
       musicRef = path.isAbsolute(assembleOpts.musicUrl)
         ? assembleOpts.musicUrl
-        : resolveLocalMediaPathFromUrl(assembleOpts.musicUrl) || null;
+        : resolveLocalMediaPathFromUrl(assembleOpts.musicUrl, settings.outputDirRoot) || null;
     } else {
       const musicItem =
         audioItems.find((a) => (dialogueMode ? true : a !== voItem)) || null;
-      musicRef = musicItem ? resolveUpstreamInputRef(musicItem) : null;
+      musicRef = musicItem ? resolveUpstreamInputRef(musicItem, settings.outputDirRoot) : null;
     }
     voiceoverText = dialogueMode
       ? null
@@ -543,6 +563,7 @@ function buildGflowJobPayload({
             mixPreset: assembleOpts.mixPreset,
             transition: assembleOpts.transition,
             transitionDuration: assembleOpts.transitionDuration,
+            motionPreset: assembleOpts.motionPreset,
             voiceoverSync: assembleOpts.voiceoverSync,
             voiceoverText,
             voiceoverVoice,
@@ -614,8 +635,9 @@ export function mergeCharacterEntityRefs({
   };
 
   for (const ch of connectedCharacters) {
-    if (ch.entityId?.trim()) {
-      pushRef(ch.entityId, ch.characterName || ch.entityId);
+    const eid = ch.entityId?.trim() || '';
+    if (eid && !eid.startsWith('local:')) {
+      pushRef(eid, ch.characterName || eid);
       continue;
     }
     const name = ch.characterName.trim();
@@ -664,12 +686,14 @@ async function finalizeGflowOutput({
   output,
   scene,
   statusMessage,
+  settings,
 }: {
   canvasId: string;
   run: CanvasNodeRunRecord;
   output: GflowMediaOutput;
   scene: CanvasNodeRunRecord['scene'];
   statusMessage?: string | null;
+  settings?: ProviderSettings;
 }) {
   const completedAt = nowIso();
   const srcExt = output.files[0]
@@ -682,8 +706,67 @@ async function finalizeGflowOutput({
     run.nodeType === 'image' ? imageExt : run.nodeType === 'audio' ? 'mp3' : 'mp4';
 
   const mediaList: CanvasNodeMedia[] = [];
+  const shouldArchiveToOutput =
+    settings?.runtimeMode === 'local-cli' ||
+    run.responsePayload?.runtimeMode === 'local-cli';
+  const canvasForArchive = shouldArchiveToOutput
+    ? await findLocalCanvasDocumentById(canvasId)
+    : null;
+  const targetNodeForArchive =
+    canvasForArchive ? getCanvasNodeById(canvasForArchive.graph, run.nodeId) : null;
+  const targetTitleForArchive = targetNodeForArchive
+    ? normalizeCanvasNodeData(targetNodeForArchive.type, targetNodeForArchive.data).title
+    : run.nodeType === 'image'
+      ? '关键帧'
+      : run.nodeType === 'audio'
+        ? '音频'
+        : '分镜视频';
   for (let i = 0; i < output.files.length; i++) {
     const srcPath = output.files[i];
+    if (shouldArchiveToOutput && settings) {
+      const target = resolveCanvasTargetMediaPath({
+        canvas: canvasForArchive || { id: canvasId, title: canvasId },
+        settings,
+        category:
+          run.nodeType === 'image'
+            ? 'images'
+            : run.nodeType === 'audio'
+              ? 'audio'
+              : 'videos',
+        label: i === 0 ? targetTitleForArchive : `${targetTitleForArchive}-${i + 1}`,
+        runId: run.id,
+        ext: `.${ext}`,
+      });
+      await mkdir(path.dirname(target.absPath), { recursive: true });
+      await copyFile(srcPath, target.absPath);
+      const fileStat = await stat(target.absPath);
+      const mimeType =
+        run.nodeType === 'image'
+          ? ext === 'webp'
+            ? 'image/webp'
+            : ext === 'jpg' || ext === 'jpeg'
+              ? 'image/jpeg'
+              : 'image/png'
+          : run.nodeType === 'audio'
+            ? 'audio/mpeg'
+            : 'video/mp4';
+      const durationSec =
+        run.nodeType === 'video' || run.nodeType === 'audio'
+          ? await probeMediaDurationSec(target.absPath)
+          : null;
+      mediaList.push(
+        createGeneratedMedia(target.url, run.nodeType as 'image' | 'video' | 'audio', {
+          assetId: target.key,
+          mimeType,
+          size: fileStat.size,
+          durationSec,
+          flowMediaId: output.mediaIds[i] || output.mediaIds[0] || null,
+          flowProjectId: output.projectId || null,
+          localPath: target.absPath,
+        })
+      );
+      continue;
+    }
     const targetRel =
       i === 0
         ? `generated/${canvasId}/${run.id}.${ext}`
@@ -1078,8 +1161,8 @@ export async function executeLocalCanvasNode({
   }
 
   if (descriptor.kind === 'character') {
-    // Pure local CLI mode: generate portrait directly via Codex / Antigravity CLI (zero Flow dependency)
-    if (settings.runtimeMode === 'local-cli') {
+    // Pure local CLI mode (when localImageProvider is codex/agy): generate portrait directly without Flow dependency
+    if (settings.runtimeMode === 'local-cli' && settings.localImageProvider !== 'flow') {
       const existingAvatar =
         nodeData.nodeType === 'character' ? nodeData.avatar : null;
       const fallbackAvatar = descriptor.avatarImage;
@@ -1123,7 +1206,8 @@ export async function executeLocalCanvasNode({
         };
       }
 
-      const cliProvider = settings.localImageProvider || 'codex';
+      const cliProvider: 'codex' | 'agy' =
+        settings.localImageProvider === 'agy' ? 'agy' : 'codex';
       const target = resolveCanvasTargetMediaPath({
         canvas,
         settings,
@@ -1480,7 +1564,9 @@ export async function executeLocalCanvasNode({
     nodeData.nodeType === 'image' &&
     (descriptor.provider === 'codex' ||
       descriptor.provider === 'agy' ||
-      settings.runtimeMode === 'local-cli')
+      (settings.runtimeMode === 'local-cli' &&
+        settings.localImageProvider !== 'flow' &&
+        descriptor.provider !== 'gflow'))
   ) {
     const mediaDescriptor = descriptor as CanvasMediaTaskDescriptor;
     const cliProvider: 'codex' | 'agy' =
@@ -1488,7 +1574,9 @@ export async function executeLocalCanvasNode({
         ? 'codex'
         : descriptor.provider === 'agy'
           ? 'agy'
-          : settings.localImageProvider || 'codex';
+          : settings.localImageProvider === 'agy'
+            ? 'agy'
+            : 'codex';
     const target = resolveCanvasTargetMediaPath({
       canvas,
       settings,
@@ -1790,6 +1878,7 @@ export async function executeLocalCanvasNode({
           subtitleStyle: muteVoiceover ? 'none' : assembleOpts.subtitleStyle,
           transition: assembleOpts.transition,
           transitionDuration: assembleOpts.transitionDuration,
+          motionPreset: assembleOpts.motionPreset,
           clipVolume: assembleOpts.clipVolume,
           musicVolume: assembleOpts.musicVolume,
           normalizeLoudness: assembleOpts.normalizeLoudness,
@@ -1949,6 +2038,7 @@ export async function executeLocalCanvasNode({
         run,
         output: started.output,
         scene: descriptor.scene,
+        settings,
       });
     }
 
@@ -1961,6 +2051,7 @@ export async function executeLocalCanvasNode({
         gflowTransport: started.transport,
         taskId: started.taskId,
         mode: payload.kind === 'video' ? payload.req.mode : payload.kind,
+        runtimeMode: settings.runtimeMode,
       },
     });
 
@@ -2463,8 +2554,8 @@ export async function queryLocalCanvasNodeRun({
 
       if (
         isTransientComfyNetworkError(err) &&
-        nextCount < 12 &&
-        elapsedMs < 120_000
+        nextCount < 30 &&
+        elapsedMs < 240_000
       ) {
         const nextRun = await updateLocalCanvasRun({
           canvasId,
@@ -3372,6 +3463,7 @@ export async function queryLocalCanvasNodeRun({
       output: polled.output,
       scene: run.scene,
       statusMessage: polled.statusMessage,
+      settings,
     });
   }
 

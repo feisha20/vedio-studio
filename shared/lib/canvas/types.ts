@@ -159,8 +159,16 @@ export type CanvasAssembleTransition =
   | 'dissolve'
   | 'fade'
   | 'fadeblack'
+  | 'fadewhite'
   | 'smoothleft'
+  | 'wipeleft'
+  | 'slideleft'
+  | 'zoomin'
   | 'none';
+export type CanvasAssembleMotionPreset =
+  | 'none'
+  | 'dynamic_action'
+  | 'bullet_time_climax';
 export type CanvasAssembleSubtitleStyle = 'cinema' | 'modern' | 'none';
 export type CanvasAssembleVoiceoverSync = 'per_shot' | 'whole';
 export type CanvasAssembleMixPreset =
@@ -172,6 +180,7 @@ export interface CanvasAssembleOptions {
   mixPreset: CanvasAssembleMixPreset;
   transition: CanvasAssembleTransition;
   transitionDuration: number;
+  motionPreset: CanvasAssembleMotionPreset;
   voiceoverSync: CanvasAssembleVoiceoverSync;
   subtitleStyle: CanvasAssembleSubtitleStyle;
   clipVolume: number;
@@ -189,6 +198,7 @@ export const DEFAULT_CANVAS_ASSEMBLE_OPTIONS: CanvasAssembleOptions = {
   mixPreset: 'vo_mute_clips',
   transition: 'dissolve',
   transitionDuration: 0.6,
+  motionPreset: 'none',
   voiceoverSync: 'per_shot',
   subtitleStyle: 'cinema',
   clipVolume: 0,
@@ -225,10 +235,19 @@ export function normalizeCanvasAssembleOptions(
     t === 'dissolve' ||
     t === 'fade' ||
     t === 'fadeblack' ||
+    t === 'fadewhite' ||
     t === 'smoothleft' ||
+    t === 'wipeleft' ||
+    t === 'slideleft' ||
+    t === 'zoomin' ||
     t === 'none'
       ? t
       : DEFAULT_CANVAS_ASSEMBLE_OPTIONS.transition;
+  const mpRaw = rec.motionPreset;
+  const motionPreset: CanvasAssembleMotionPreset =
+    mpRaw === 'dynamic_action' || mpRaw === 'bullet_time_climax'
+      ? mpRaw
+      : 'none';
   const s = rec.subtitleStyle;
   const subtitleStyle: CanvasAssembleSubtitleStyle =
     s === 'cinema' || s === 'modern' || s === 'none'
@@ -267,9 +286,10 @@ export function normalizeCanvasAssembleOptions(
     transitionDuration: clampAssembleNumber(
       rec.transitionDuration,
       DEFAULT_CANVAS_ASSEMBLE_OPTIONS.transitionDuration,
-      0.2,
+      0.12,
       1.5
     ),
+    motionPreset,
     voiceoverSync,
     subtitleStyle,
     clipVolume: clampAssembleNumber(
