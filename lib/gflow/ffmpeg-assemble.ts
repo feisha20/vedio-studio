@@ -756,9 +756,9 @@ async function preprocessClipWithMotionPreset(params: {
         {
           startFrac: 0.24,
           endFrac: 0.54,
-          speed: 0.48,
-          zoomStart: 1.05,
-          zoomEnd: 1.14,
+          speed: 0.62,
+          zoomStart: 1.0,
+          zoomEnd: 1.0,
           useMinter: true,
           vignette: true,
           audioLowpassHz: 1800,
@@ -828,7 +828,7 @@ async function preprocessClipWithMotionPreset(params: {
     const segEnd = usableStart + usableDur * seg.endFrac;
     const segSrcDur = Math.max(0.15, segEnd - segStart);
     const segOutDur = Math.max(0.15, segSrcDur / seg.speed);
-    const zDelta = seg.zoomEnd - seg.zoomStart;
+    const segOutStr = segOutDur.toFixed(3);
 
     const vParts: string[] = [
       `trim=start=${segStart.toFixed(3)}:end=${segEnd.toFixed(3)}`,
@@ -841,32 +841,38 @@ async function preprocessClipWithMotionPreset(params: {
       vParts.push(`setpts=(PTS-STARTPTS)/${seg.speed.toFixed(4)}`);
     }
     if (seg.useMinter) {
-      vParts.push(
-        `minterpolate=fps=${fps}:mi_mode=mci:mc_mode=obmc:me_mode=bidir:me=epzs:mb_size=16`
-      );
+      // Linear blend avoids OBMC block-warping/ghosting on 2D anime lineart.
+      vParts.push(`minterpolate=fps=${fps}:mi_mode=blend`);
     } else {
       vParts.push(`fps=${fps}`);
     }
-
-    const zoomExpr = `(${seg.zoomStart.toFixed(4)}+${zDelta.toFixed(4)}*min(1,t/${segOutDur.toFixed(3)}))`;
+    // Strictly pad/trim back to exact CFR segment duration to eliminate PTS freezes.
     vParts.push(
-      `scale=w='trunc(${width}*${zoomExpr}/2)*2':h='trunc(${height}*${zoomExpr}/2)*2':eval=frame`
+      'tpad=stop_mode=clone:stop_duration=0.25',
+      `trim=duration=${segOutDur.toFixed(4)}`,
+      'setpts=PTS-STARTPTS',
+      `fps=${fps}`
     );
 
     if (seg.shakeAmp && seg.shakeDur) {
-      const ampX = seg.shakeAmp;
-      const ampY = Math.round(seg.shakeAmp * 0.72);
+      const ampX = Math.max(1, Math.round(seg.shakeAmp));
+      const ampY = Math.max(1, Math.round(ampX * 0.72));
+      const padX = ampX + 2;
+      const padY = ampY + 2;
       const sd = seg.shakeDur.toFixed(2);
-      const cropX = `max(0,min(iw-${width},(iw-${width})/2+if(lt(t,${sd}),${ampX}*exp(-9*t)*sin(58*t),0)))`;
-      const cropY = `max(0,min(ih-${height},(ih-${height})/2+if(lt(t,${sd}),${ampY}*exp(-9*t)*cos(52*t),0)))`;
+      // Scale ONCE to a constant margin (never eval=frame) to eliminate ±1px stair-step shimmer.
+      vParts.push(`scale=${width + padX * 2}:${height + padY * 2}`);
+      const cropX = `max(0,min(iw-${width},(iw-${width})/2+if(lt(t,${sd}),${ampX}*exp(-10*t)*sin(58*t),0)))`;
+      const cropY = `max(0,min(ih-${height},(ih-${height})/2+if(lt(t,${sd}),${ampY}*exp(-10*t)*cos(52*t),0)))`;
       vParts.push(`crop=${width}:${height}:'${cropX}':'${cropY}'`);
-    } else {
-      vParts.push(`crop=${width}:${height}:'(iw-${width})/2':'(ih-${height})/2'`);
+      vParts.push('setsar=1');
     }
-    vParts.push('setsar=1');
 
     if (seg.vignette) {
-      vParts.push('vignette=PI/4.8');
+      const rampDur = Math.min(0.25, segOutDur * 0.35).toFixed(3);
+      vParts.push(
+        `vignette='PI/2-(PI/2-PI/5.2)*min(1,t/${rampDur})*min(1,max(0,(${segOutStr}-t)/${rampDur}))':eval=frame`
+      );
     }
 
     const contrast = (seg.contrast ?? 1.04).toFixed(2);
@@ -880,8 +886,6 @@ async function preprocessClipWithMotionPreset(params: {
     }
     vParts.push('settb=1/24000', 'format=yuv420p');
     filters.push(`[0:v]${vParts.join(',')}[mv${s}]`);
-
-    const segOutStr = segOutDur.toFixed(3);
     if (info.hasAudio) {
       const aParts: string[] = [
         `atrim=start=${segStart.toFixed(3)}:end=${segEnd.toFixed(3)}`,
@@ -941,6 +945,8 @@ async function preprocessClipWithMotionPreset(params: {
       'yuv420p',
       '-r',
       String(fps),
+      '-fps_mode',
+      'cfr',
       '-c:a',
       'aac',
       '-b:a',
@@ -1375,6 +1381,10 @@ export async function assembleVideosWithFfmpeg(
       '17',
       '-pix_fmt',
       'yuv420p',
+      '-r',
+      String(fps),
+      '-fps_mode',
+      'cfr',
       '-c:a',
       'aac',
       '-b:a',

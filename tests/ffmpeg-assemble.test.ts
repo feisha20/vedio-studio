@@ -246,6 +246,28 @@ test('assembleVideosWithFfmpeg runs bullet_time_climax + fadewhite end-to-end wi
     assert.equal(res.width, 640);
     assert.equal(res.height, 360);
     assert.ok(res.durationSec >= 4.5, `unexpected duration ${res.durationSec}`);
+
+    // Strictly verify constant 24fps frame spacing (no minterpolate PTS freezes)
+    const { stdout: ptsRaw } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-select_streams', 'v:0',
+      '-show_entries', 'frame=best_effort_timestamp_time',
+      '-of', 'csv=p=0',
+      out,
+    ]);
+    const pts = ptsRaw
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => Number(line.trim().replace(/,$/, '')))
+      .filter((n) => Number.isFinite(n));
+    assert.ok(pts.length >= 100, `too few frames: ${pts.length}`);
+    for (let i = 1; i < pts.length; i++) {
+      const dtMs = (pts[i] - pts[i - 1]) * 1000;
+      assert.ok(
+        Math.abs(dtMs - 1000 / 24) < 2.0,
+        `non-CFR frame gap at frame ${i}: ${dtMs.toFixed(2)}ms`
+      );
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
